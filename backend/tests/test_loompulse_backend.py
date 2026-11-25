@@ -405,9 +405,15 @@ def test_bicep_iac_10_services_and_secret_hygiene() -> None:
         "Microsoft.App/containerApps",
         "Microsoft.Web/staticSites",
         "Microsoft.ApiManagement/service",
+        "Microsoft.Authorization/roleAssignments",
     )
     for provider in expected_providers:
         assert provider in bicep_text, f"Missing Azure resource provider in main.bicep: {provider}"
+
+    # Verify Dockerfile packages both app/ and llm_engine.py so Container Apps boots cleanly
+    dockerfile_text = (BACKEND_ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert "COPY app/ /app/app/" in dockerfile_text
+    assert "COPY llm_engine.py /app/llm_engine.py" in dockerfile_text
 
     params_data = json.loads(params_path.read_text(encoding="utf-8"))
     assert params_data["parameters"]["location"]["value"] == "eastus2"
