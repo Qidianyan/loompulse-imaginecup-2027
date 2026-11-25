@@ -1,0 +1,426 @@
+"""Comprehensive pytest suite for LoomPulse AI Backend.
+
+Covers:
+  - 46-entry HS knowledge base & 8 destination market profiles
+  - 8-market landed-cost unit economics math (FOB, freight, CIF, MFN/Sec301 duties, VAT/GST, ROAS, origin shift)
+  - Explainable HS-10 classification across key commercial verticals
+  - Multi-market regulatory compliance rules (EU GPSR, US CPSIA/FCC/FDA, UKCA, JP PSE/TELEC, SA SABER/G-Mark, AE ECAS, AU RCM, MX NOM)
+  - SQLite persistence, seeded SKUs, batch CSV auditing, downloadable Customs Dossiers
+  - Live HTTP REST API endpoints & 10-service Azure adapter readiness
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import pathlib
+import sys
+import threading
+import urllib.error
+import urllib.request
+
+import pytest
+
+BACKEND_ROOT = pathlib.Path(__file__).resolve().parent.parent
+if str(BACKEND_ROOT) not in sys.path:
+    sys.path.insert(0, str(BACKEND_ROOT))
+
+from app.azure_adapters import AZURE_SERVICES_CATALOG, AzureServiceHub
+from app.compliance_engine import (
+    audit_market_compliance,
+    classify_hs_code,
+    render_compliance_dossier_markdown,
+    run_full_sku_audit,
+)
+from app.database import LoomPulseDatabase
+from app.hs_knowledge import HS_BY_CODE, HS_CATALOG, MARKET_ORDER, MARKETS, search_hs_catalog
+from app.server import LoomPulseAppContext, create_server
+from app.tariff_engine import LandedCostInput, calculate_market_economics, simulate_all_markets
+from llm_engine import (
+    DEFAULT_MODEL_CHAIN,
+    analyze_sku_with_llm,
+    is_model_allowed,
+    resolve_llm_config,
+)
+
+
+def test_hs_knowledge_base_integrity() -> None:
+    assert len(HS_CATALOG) >= 45
+    assert len(MARKET_ORDER) == 8
+    assert set(MARKETS.keys()) == {"US", "EU-DE", "UK", "JP", "SA", "AE", "AU", "MX"}
+    for rec in HS_CATALOG:
+        assert len(rec.hs_code.replace(".", "")) == 10
+        assert set(rec.mfn_rates.keys()) == set(MARKET_ORDER)
+        assert set(rec.additional_rates.keys()) == set(MARKET_ORDER)
+        for m in MARKET_ORDER:
+            assert 0.0 <= rec.mfn_rates[m] <= 0.60
+            assert 0.0 <= rec.additional_rates[m] <= 0.80
+
+
+def test_tariff_math_across_all_8_markets() -> None:
+    spec = LandedCostInput(
+        sku_code="TEST-GAN-100",
+        product_name="100W GaN USB-C Wall Charger",
+        hs_code="8504.40.8500",
+        fob_usd=12.00,
+        retail_price_usd=55.00,
+        weight_kg=0.35,
+        volume_cbm=0.002,
+        shipping_mode="ocean",
+        origin_country="CN",
+        tariff_shock_pct=0.0,
+        freight_multiplier=1.0,
+        marketing_cac_usd=6.00,
+        annual_units=10000,
+    )
+    sim = simulate_all_markets(spec)
+    assert len(sim["markets"]) == 8
+
+    by_market = {row["market_code"]: row for row in sim["markets"]}
+
+    # Verify US duty is assessed on FOB (25% Sec. 301 List 3 on $12.00 = $3.00)
+    us = by_market["US"]
+    assert us["effective_duty_rate_pct"] == 25.0
+    assert us["duty_usd"] == pytest.approx(3.00, abs=0.02)
+    assert us["cif_usd"] == pytest.approx(us["fob_usd"] + us["freight_usd"] + us["insurance_usd"], abs=0.02)
+    assert us["landed_cost_usd"] == pytest.approx(
+        us["cif_usd"] + us["duty_usd"] + us["vat_gst_usd"] + us["brokerage_usd"], abs=0.02
+    )
+    assert us["break_even_roas"] is not None and us["break_even_roas"] > 1.0
+
+    # Verify EU-DE import VAT (19%) applies to (CIF + Duty)
+    de = by_market["EU-DE"]
+    assert de["effective_duty_rate_pct"] == 0.0
+    assert de["vat_gst_usd"] == pytest.approx((de["cif_usd"] + de["duty_usd"]) * 0.19, abs=0.02)
+
+    # Verify tariff shock (+15%) increases US duty by 15% of FOB ($1.80) and lowers margin
+    shock_spec = LandedCostInput(**{**spec.__dict__, "tariff_shock_pct": 15.0})
+    us_shock = calculate_market_economics(shock_spec, HS_BY_CODE["8504.40.8500"], "US")
+    assert us_shock["effective_duty_rate_pct"] == 40.0
+    assert us_shock["duty_usd"] == pytest.approx(4.80, abs=0.02)
+    assert us_shock["net_margin_pct"] < us["net_margin_pct"]
+
+    # Verify origin shift CN -> VN drops China-specific Sec. 301 duty in US to 0%
+    vn_spec = LandedCostInput(**{**spec.__dict__, "origin_country": "VN"})
+    us_vn = calculate_market_economics(vn_spec, HS_BY_CODE["8504.40.8500"], "US")
+    assert us_vn["effective_duty_rate_pct"] == 0.0
+    assert us_vn["duty_usd"] == 0.0
+
+
+def test_hs_classification_and_search() -> None:
+    cls_earbuds = classify_hs_code(
+        product_name="Wireless Bluetooth 5.4 Noise Canceling Earbuds",
+        description="TWS rechargeable headphones with Li-ion battery case",
+    )
+    assert cls_earbuds["hs_code"] == "8517.62.0090"
+    assert cls_earbuds["confidence"] >= 0.80
+    assert "wireless_rf" in cls_earbuds["detected_attributes"]
+
+    cls_toys = classify_hs_code(
+        product_name="STEM Magnetic Building Blocks Toy Set for Kids",
+        description="100-piece translucent magnetic tiles puzzle",
+    )
+    assert cls_toys["hs_code"] == "9503.00.0073"
+    assert "children_product" in cls_toys["detected_attributes"]
+
+    cls_serum = classify_hs_code(
+        product_name="Botanical Hyaluronic Acid Facial Serum Skincare",
+        description="Hydrating cosmetic cream and moisturizer",
+    )
+    assert cls_serum["hs_code"] == "3304.99.5000"
+    assert "cosmetic_topical" in cls_serum["detected_attributes"]
+
+    hits = search_hs_catalog(query="tumbler")
+    assert any(h["hs_code"] == "9617.00.1000" for h in hits)
+
+
+def test_regulatory_compliance_rules_across_markets() -> None:
+    # Children's toy without CPSIA CPC, EU GPSR RP, or GCC G-Mark must trigger BLOCKs
+    rec = HS_BY_CODE["9503.00.0073"]
+    eu_block = audit_market_compliance(
+        market_code="EU-DE",
+        hs_record=rec,
+        attributes={"children_product", "small_parts_magnets"},
+        certifications_held=set(),
+        label_languages_ready={"English"},
+        has_local_responsible_person=False,
+        origin_country="CN",
+    )
+    assert eu_block["overall_status"] == "BLOCK"
+    rule_ids = {c["rule_id"]: c["status"] for c in eu_block["checks"]}
+    assert rule_ids["EU-GPSR-01"] == "BLOCK"
+    assert rule_ids["EU-EN71"] == "BLOCK"
+
+    # Once EU RP + EN71 + LUCID + German label are held, EU-DE must PASS
+    eu_pass = audit_market_compliance(
+        market_code="EU-DE",
+        hs_record=rec,
+        attributes={"children_product", "small_parts_magnets"},
+        certifications_held={"EN71", "LUCID"},
+        label_languages_ready={"English", "German"},
+        has_local_responsible_person=True,
+        origin_country="CN",
+    )
+    assert eu_pass["overall_status"] == "PASS"
+    assert eu_pass["readiness_score"] == 100.0
+
+    # Saudi Arabia SABER + GCC G-Mark check on AC mains charger
+    sa_block = audit_market_compliance(
+        market_code="SA",
+        hs_record=HS_BY_CODE["8504.40.8500"],
+        attributes={"ac_mains", "electronics"},
+        certifications_held=set(),
+        label_languages_ready={"English"},
+        has_local_responsible_person=False,
+        origin_country="CN",
+    )
+    assert sa_block["overall_status"] == "BLOCK"
+    sa_ids = {c["rule_id"] for c in sa_block["checks"]}
+    assert {"SA-SASO-SABER", "SA-GCC-GMARK"}.issubset(sa_ids)
+
+
+def test_azure_10_services_catalog_and_dossier_markdown(tmp_path: pathlib.Path) -> None:
+    assert len(AZURE_SERVICES_CATALOG) == 10
+    for svc in AZURE_SERVICES_CATALOG:
+        assert svc.projected_monthly_usd >= 1.0
+
+    hub = AzureServiceHub(tmp_path / "dossiers")
+    status = hub.get_services_status({"total_operations": 5, "avg_latency_ms": 11.4, "availability_sla_pct": 100.0})
+    assert status["total_azure_services"] == 10
+    assert all(s["meets_one_dollar_gate"] for s in status["services"])
+
+    audit = run_full_sku_audit(
+        {
+            "sku_code": "DOSS-01",
+            "product_name": "Smart Espresso Coffee Maker 1200W",
+            "description": "Electric countertop espresso brewer with 220V plug and stainless boiler",
+            "fob_usd": 38.0,
+            "retail_price_usd": 179.0,
+            "weight_kg": 2.9,
+            "origin_country": "CN",
+            "certifications_held": ["CE", "UL"],
+            "label_languages_ready": ["English", "German"],
+            "has_local_responsible_person": True,
+        }
+    )
+    md = render_compliance_dossier_markdown(audit)
+    assert "DOSS-01" in md
+    assert "8516.71.0020" in md
+    assert "EU-DE" in md and "JP" in md and "SA" in md
+
+
+def test_llm_engine_model_hygiene_and_deterministic_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Enforce strict blocklist against gemini-3.8-* series
+    assert not is_model_allowed("gemini-3.8-pro")
+    assert not is_model_allowed("gemini-3.8-flash")
+    assert is_model_allowed("grok-4.7")
+    assert is_model_allowed("deepseek-v4-pro")
+    assert all(is_model_allowed(m) for m in DEFAULT_MODEL_CHAIN)
+
+    # Verify Azure OpenAI env priority resolution without leaking secrets
+    az_cfg = resolve_llm_config(
+        {
+            "AZURE_OPENAI_ENDPOINT": "https://oai-loompulse.openai.azure.com",
+            "AZURE_OPENAI_API_KEY": "test-azure-runtime-key",
+            "AZURE_OPENAI_DEPLOYMENT": "gpt-4o-mini",
+        }
+    )
+    assert az_cfg.provider == "azure-openai"
+    assert az_cfg.deployment == "gpt-4o-mini"
+
+    # Verify CLIProxyAPI priority resolution filters out any forbidden model names
+    cp_cfg = resolve_llm_config(
+        {
+            "CLIPROXY_BASE_URL": "https://models.inference.ai.azure.com/v1",
+            "CLIPROXY_API_KEY": "test-cliproxy-runtime-key",
+            "LOOMPULSE_LLM_MODELS": "grok-4.7,gemini-3.8-pro,deepseek-v4-pro",
+        }
+    )
+    assert cp_cfg.provider == "cliproxy"
+    assert cp_cfg.model_chain == ("grok-4.7", "deepseek-v4-pro")
+
+    # Verify offline deterministic fallback returns complete, auditable trade analysis
+    monkeypatch.setenv("LOOMPULSE_LLM_OFFLINE", "1")
+    result = analyze_sku_with_llm(
+        product_name="100W GaN USB-C Fast Wall Charger",
+        description="100-240V AC mains power adapter",
+        origin_country="CN",
+    )
+    assert result["provider"] == "deterministic-verified-fallback"
+    assert result["hs_code_verified"] == "8504.40.8500"
+    assert "GRI" in result["gri_rule"]
+    assert len(result["regulatory_gaps"]) >= 1
+    assert "VN" in result["origin_advice"]
+
+
+def test_sqlite_persistence_and_live_http_api(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LOOMPULSE_QUIET_LOGS", "1")
+    monkeypatch.setenv("LOOMPULSE_LLM_OFFLINE", "1")
+    ctx = LoomPulseAppContext(
+        db_path=tmp_path / "test_loompulse.db",
+        artifact_dir=tmp_path / "dossiers",
+        static_dir=tmp_path / "no_static",
+    )
+    server = create_server(host="127.0.0.1", port=0, context=ctx)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    base = f"http://127.0.0.1:{port}"
+
+    def _get(path: str) -> tuple[int, str]:
+        with urllib.request.urlopen(f"{base}{path}", timeout=5) as resp:
+            return resp.status, resp.read().decode("utf-8")
+
+    def _post(path: str, payload: dict) -> tuple[int, dict]:
+        req = urllib.request.Request(
+            f"{base}{path}",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+
+    try:
+        # 1. Health & Markets & Seeded SKUs
+        code, raw = _get("/api/v1/health")
+        assert code == 200
+        health = json.loads(raw)
+        assert health["azure_services_mapped"] == 10
+        assert health["markets_supported"] == 8
+
+        code, raw = _get("/api/v1/skus")
+        assert code == 200
+        skus_data = json.loads(raw)
+        assert skus_data["count"] == 6
+
+        # 2. Live SKU Audit + SQLite Persistence + Dossier Export
+        code, created = _post(
+            "/api/v1/skus/audit",
+            {
+                "sku_code": "LP-NEW-900",
+                "product_name": "AeroPure HEPA H13 Smart Wi-Fi Air Purifier",
+                "description": "AC mains smart room air purifier with Bluetooth/Wi-Fi app control",
+                "fob_usd": 29.50,
+                "retail_price_usd": 149.00,
+                "weight_kg": 3.1,
+                "volume_cbm": 0.028,
+                "shipping_mode": "ocean",
+                "origin_country": "CN",
+                "certifications_held": ["FCC", "CE"],
+                "label_languages_ready": ["English", "German"],
+                "has_local_responsible_person": True,
+            },
+        )
+        assert code == 201
+        assert created["classification"]["hs_code"] == "8421.39.0115"
+        audit_id = created["audit_id"]
+
+        code, dossier_md = _get(f"/api/v1/audits/{audit_id}/dossier?format=markdown")
+        assert code == 200
+        assert "LP-NEW-900" in dossier_md
+        assert "8421.39.0115" in dossier_md
+
+        code, dossier_json = _get(f"/api/v1/audits/{audit_id}/dossier?format=json")
+        assert code == 200
+        assert json.loads(dossier_json)["sku_code"] == "LP-NEW-900"
+
+        # 3. Fast Simulation Endpoint
+        code, sim = _post(
+            "/api/v1/simulate",
+            {
+                "sku_code": "LP-NEW-900",
+                "hs_code": "8421.39.0115",
+                "fob_usd": 29.50,
+                "retail_price_usd": 149.00,
+                "weight_kg": 3.1,
+                "tariff_shock_pct": 12.0,
+                "origin_country": "CN",
+            },
+        )
+        assert code == 200
+        assert len(sim["markets"]) == 8
+
+        # 4. Batch CSV Audit Endpoint
+        sample_csv = (
+            "sku_code,product_name,fob_usd,retail_price_usd,weight_kg,origin_country,certifications_held,label_languages_ready,has_local_responsible_person\n"
+            "CSV-01,Portable Bluetooth Smart Speaker 20W,14.5,69.0,0.65,CN,FCC|CE,English|German,true\n"
+            "CSV-02,Organic Cotton Heavyweight Fleece Hoodie,11.2,68.0,0.58,VN,OEKO-TEX,English|Japanese,true\n"
+        )
+        code, batch = _post("/api/v1/batch/csv", {"filename": "q1_drop.csv", "csv_text": sample_csv})
+        assert code == 201
+        assert batch["total_skus"] == 2
+        assert batch["rows"][0]["hs_code"] == "8518.22.0000"
+        assert batch["rows"][1]["hs_code"] == "6110.20.2069"
+
+        # 5. Live LLM Compliance Analysis Endpoint
+        code, llm_resp = _post(
+            "/api/v1/llm/analyze",
+            {
+                "product_name": "Smart Bluetooth Wireless Earbuds",
+                "description": "Rechargeable TWS headphones with Li-ion battery",
+                "origin_country": "CN",
+            },
+        )
+        assert code == 200
+        assert llm_resp["classification"]["hs_code"] == "8517.62.0090"
+        assert llm_resp["reasoning"]["hs_code_verified"] == "8517.62.0090"
+
+        # 6. Azure 10-Service Status & Live Telemetry
+        code, raw = _get("/api/v1/azure/status")
+        assert code == 200
+        az_status = json.loads(raw)
+        assert az_status["total_azure_services"] == 10
+        assert az_status["telemetry"]["persisted_audits"] >= 9
+        assert az_status["telemetry"]["batch_jobs_processed"] == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_bicep_iac_10_services_and_secret_hygiene() -> None:
+    """Validate all 10 Azure resource declarations, balanced Bicep syntax, JSON params, and zero hardcoded secrets."""
+    import re
+    import subprocess
+
+    project_root = BACKEND_ROOT.parent
+    bicep_path = project_root / "infra" / "main.bicep"
+    params_path = project_root / "infra" / "parameters.prod.json"
+    deploy_sh = project_root / "infra" / "deploy_azure_10_services.sh"
+
+    bicep_text = bicep_path.read_text(encoding="utf-8")
+    assert bicep_text.count("{") == bicep_text.count("}"), "Unbalanced braces in main.bicep"
+    assert bicep_text.count("[") == bicep_text.count("]"), "Unbalanced brackets in main.bicep"
+
+    expected_providers = (
+        "Microsoft.OperationalInsights/workspaces",
+        "Microsoft.Insights/components",
+        "Microsoft.KeyVault/vaults",
+        "Microsoft.Storage/storageAccounts",
+        "Microsoft.CognitiveServices/accounts",
+        "Microsoft.Search/searchServices",
+        "Microsoft.DocumentDB/databaseAccounts",
+        "Microsoft.ServiceBus/namespaces",
+        "Microsoft.App/containerApps",
+        "Microsoft.Web/staticSites",
+        "Microsoft.ApiManagement/service",
+    )
+    for provider in expected_providers:
+        assert provider in bicep_text, f"Missing Azure resource provider in main.bicep: {provider}"
+
+    params_data = json.loads(params_path.read_text(encoding="utf-8"))
+    assert params_data["parameters"]["location"]["value"] == "eastus2"
+    assert params_data["parameters"]["projectPrefix"]["value"] == "loompulse"
+
+    proc = subprocess.run(["bash", "-n", str(deploy_sh)], check=False, capture_output=True, text=True)
+    assert proc.returncode == 0, f"deploy_azure_10_services.sh syntax error: {proc.stderr}"
+
+    # Verify zero hardcoded live secret patterns across repo source & infra
+    secret_pat = re.compile(r"(AIza[0-9A-Za-z\-_]{35}|sk-[A-Za-z0-9]{24,}|ghp_[A-Za-z0-9]{30,})")
+    for path in list((project_root / "infra").rglob("*")) + list((project_root / "backend").rglob("*.py")):
+        if not path.is_file():
+            continue
+        content = path.read_text(encoding="utf-8", errors="ignore")
+        assert not secret_pat.search(content), f"Potential hardcoded secret detected in {path}"
+
