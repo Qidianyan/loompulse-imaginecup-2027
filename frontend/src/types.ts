@@ -1,0 +1,239 @@
+export interface MarketEconomics {
+  market_code: string;
+  market_name: string;
+  region: string;
+  currency: string;
+  vat_name: string;
+  shipping_mode: string;
+  chargeable_kg: number;
+  fob_usd: number;
+  freight_usd: number;
+  insurance_usd: number;
+  cif_usd: number;
+  mfn_duty_rate_pct: number;
+  additional_duty_rate_pct: number;
+  shock_duty_rate_pct: number;
+  effective_duty_rate_pct: number;
+  duty_usd: number;
+  vat_gst_rate_pct: number;
+  vat_gst_usd: number;
+  brokerage_usd: number;
+  landed_cost_usd: number;
+  fulfillment_usd: number;
+  platform_fee_usd: number;
+  marketing_cac_usd: number;
+  total_unit_cost_usd: number;
+  retail_price_usd: number;
+  net_profit_usd: number;
+  net_margin_pct: number;
+  margin_erosion_pct: number;
+  break_even_roas: number | null;
+  margin_grade: 'HEALTHY' | 'WATCH' | 'EROSION_ALERT';
+  annual_profit_usd: number;
+  annual_duty_bill_usd: number;
+}
+
+export interface OriginShiftSimulation {
+  current_origin: string;
+  alternative_origin: string;
+  assumed_alt_fob_usd: number;
+  us_current_margin_pct: number;
+  us_alt_margin_pct: number;
+  annual_us_profit_delta_usd: number;
+}
+
+export interface EconomicsReport {
+  sku_code: string;
+  product_name: string;
+  hs_code: string;
+  hs_title: string;
+  tariff_citation: string;
+  origin_country: string;
+  shipping_mode: string;
+  annual_units: number;
+  markets: MarketEconomics[];
+  summary: {
+    best_market: string;
+    best_market_name: string;
+    best_net_margin_pct: number;
+    worst_market: string;
+    worst_market_name: string;
+    worst_net_margin_pct: number;
+    average_net_margin_pct: number;
+    erosion_alert_markets: string[];
+    origin_shift_simulation: OriginShiftSimulation;
+  };
+}
+
+export interface ClassificationResult {
+  hs_code: string;
+  chapter: string;
+  category: string;
+  title: string;
+  confidence: number;
+  matched_signals: string[];
+  detected_attributes: string[];
+  tariff_citation: string;
+  notes: string;
+  alternatives: Array<{
+    hs_code: string;
+    title: string;
+    category: string;
+    confidence: number;
+  }>;
+}
+
+export interface ComplianceCheck {
+  rule_id: string;
+  title: string;
+  status: 'PASS' | 'WARN' | 'BLOCK';
+  regulation: string;
+  requirement: string;
+  remediation: string;
+  estimated_lab_cost_usd: number;
+  lead_time_days: number;
+}
+
+export interface MarketComplianceReport {
+  market_code: string;
+  market_name: string;
+  primary_regulator: string;
+  overall_status: 'PASS' | 'WARN' | 'BLOCK';
+  readiness_score: number;
+  counts: { pass: number; warn: number; block: number };
+  estimated_remediation_cost_usd: number;
+  estimated_lead_time_days: number;
+  checks: ComplianceCheck[];
+}
+
+export interface AIReasoningReport {
+  provider: string;
+  azure_service: string;
+  model?: string;
+  live_llm_used?: boolean;
+  latency_ms?: number;
+  hs_code_verified?: string;
+  gri_rule?: string;
+  rationale: string;
+  regulatory_gaps?: string[];
+  origin_advice?: string;
+}
+
+export interface FullAuditResult {
+  audit_id?: string;
+  audit_timestamp_utc: string;
+  sku_code: string;
+  product_name: string;
+  description: string;
+  materials: string;
+  origin_country: string;
+  certifications_held: string[];
+  label_languages_ready: string[];
+  has_local_responsible_person: boolean;
+  classification: ClassificationResult;
+  economics: EconomicsReport;
+  ai_reasoning?: AIReasoningReport;
+  compliance: {
+    summary: {
+      markets_audited: number;
+      average_readiness_score: number;
+      total_pass: number;
+      total_warn: number;
+      total_block: number;
+      ready_to_ship_markets: string[];
+      blocked_markets: string[];
+    };
+    markets: MarketComplianceReport[];
+  };
+}
+
+export interface SavedSkuRecord {
+  audit_id: string;
+  sku_code: string;
+  product_name: string;
+  hs_code: string;
+  origin_country: string;
+  fob_usd: number;
+  retail_price_usd: number;
+  best_market: string;
+  best_margin_pct: number;
+  worst_market: string;
+  worst_margin_pct: number;
+  avg_readiness_score: number;
+  block_count: number;
+  created_at_utc: string;
+  input_payload: Record<string, unknown>;
+  audit_result: FullAuditResult;
+}
+
+export interface BatchAuditResponse {
+  job_id: string;
+  filename: string;
+  total_skus: number;
+  blocked_skus: number;
+  avg_best_margin_pct: number;
+  avg_readiness_score: number;
+  queue_receipt: {
+    provider: string;
+    queue: string;
+    dispatched: boolean;
+  };
+  rows: Array<{
+    audit_id: string;
+    sku_code: string;
+    product_name: string;
+    hs_code: string;
+    confidence: number;
+    best_market: string;
+    best_margin_pct: number;
+    worst_market: string;
+    worst_margin_pct: number;
+    avg_readiness_score: number;
+    total_blocks: number;
+  }>;
+}
+
+export interface AzureServiceStatus {
+  index: number;
+  service_key: string;
+  azure_service: string;
+  bicep_resource_type: string;
+  role: string;
+  planned_sku: string;
+  projected_monthly_usd: number;
+  imagine_cup_threshold_usd: number;
+  meets_one_dollar_gate: boolean;
+  mode: 'azure-live' | 'local-verified';
+  configured_env_vars: string[];
+  required_env_vars: string[];
+  health: string;
+}
+
+export interface AzureStatusPayload {
+  subscription_id_configured: boolean;
+  resource_group: string;
+  primary_region: string;
+  runtime_profile: string;
+  total_azure_services: number;
+  live_cloud_connected: number;
+  local_verified_ready: number;
+  projected_monthly_credit_burn_usd: number;
+  imagine_cup_gate_status: string;
+  services: AzureServiceStatus[];
+  telemetry: {
+    total_operations: number;
+    persisted_audits: number;
+    batch_jobs_processed: number;
+    avg_latency_ms: number;
+    max_latency_ms: number;
+    availability_sla_pct: number;
+    recent_spans: Array<{
+      operation: string;
+      duration_ms: number;
+      status_code: number;
+      azure_service: string;
+      metadata: Record<string, unknown>;
+      created_at_utc: string;
+    }>;
+  };
+}
