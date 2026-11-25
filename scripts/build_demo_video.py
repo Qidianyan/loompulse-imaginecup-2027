@@ -98,6 +98,43 @@ def _fmt_srt_time(seconds: float) -> str:
     return f"{hrs:02d}:{mins:02d}:{secs:02d},{ms:03d}"
 
 
+def _fmt_ass_time(seconds: float) -> str:
+    cs_total = max(0, int(round(seconds * 100)))
+    hrs = cs_total // 360_000
+    rem = cs_total % 360_000
+    mins = rem // 6_000
+    rem %= 6_000
+    secs = rem // 100
+    cs = rem % 100
+    return f"{hrs}:{mins:02d}:{secs:02d}.{cs:02d}"
+
+
+def _build_ass_script(dialogues: list[tuple[float, float, str]]) -> str:
+    header = (
+        "[Script Info]\n"
+        "ScriptType: v4.00+\n"
+        "PlayResX: 1920\n"
+        "PlayResY: 1080\n"
+        "WrapStyle: 2\n"
+        "ScaledBorderAndShadow: yes\n\n"
+        "[V4+ Styles]\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+        "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, "
+        "Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+        "Style: SwissCaption,Helvetica Neue,28,&H00FFFFFF,&H00FFFFFF,&H00111111,&H00111111,"
+        "0,0,0,0,100,100,0.4,0,1,0,0,2,80,80,18,1\n\n"
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+    )
+    lines = []
+    for start_s, end_s, text in dialogues:
+        clean_text = text.replace("\n", " ").strip()
+        lines.append(
+            f"Dialogue: 0,{_fmt_ass_time(start_s)},{_fmt_ass_time(end_s)},SwissCaption,,0,0,0,,{clean_text}"
+        )
+    return header + "\n".join(lines) + "\n"
+
+
 def _escape_ffmpeg_filter_path(path: pathlib.Path) -> str:
     """Escape path special characters for ffmpeg subtitles filter."""
     s = str(path.resolve())
@@ -149,12 +186,16 @@ def _render_cut_video(cut: VisualCut, duration: float, out_mp4: pathlib.Path, lo
         x_expr = "iw/2-(iw/zoom/2)"
         y_expr = "ih/2-(ih/zoom/2)"
 
+    # Reserve a dedicated 64px matte charcoal subtitle tray (y=1016..1080) so captions
+    # NEVER overlap product UI tables or slide footers inside the 1920x1016 visual viewport.
     vf = (
-        "scale=1920:1080:force_original_aspect_ratio=decrease,"
-        "pad=1920:1080:(ow-iw)/2:(oh-ih)/2:color=#FFFFFF,"
-        f"zoompan=z='{z_expr}':x='{x_expr}':y='{y_expr}':d={total_frames}:s=1920x1080:fps={fps},"
-        "fade=t=in:st=0:d=0.35,"
-        f"fade=t=out:st={max(0.4, duration - 0.35):.2f}:d=0.35,"
+        "scale=1920:1016:force_original_aspect_ratio=decrease,"
+        "pad=1920:1016:(ow-iw)/2:(oh-ih)/2:color=#FFFFFF,"
+        f"zoompan=z='{z_expr}':x='{x_expr}':y='{y_expr}':d={total_frames}:s=1920x1016:fps={fps},"
+        "fade=t=in:st=0:d=0.35:color=#FFFFFF,"
+        f"fade=t=out:st={max(0.4, duration - 0.35):.2f}:d=0.35:color=#FFFFFF,"
+        "pad=1920:1080:0:0:color=#111111,"
+        "drawbox=x=0:y=1016:w=1920:h=1:color=#2E2E2C:t=fill,"
         "format=yuv420p"
     )
     _run_ffmpeg(
@@ -200,8 +241,13 @@ def main() -> None:
             cues=(
                 SubtitleCueSpec(
                     0.55,
+                    4.45,
+                    "Cross-border merchants lose up to 22% of gross margin every year",
+                ),
+                SubtitleCueSpec(
+                    4.50,
                     7.35,
-                    "Cross-border merchants lose up to 22% of gross margin every year\nto HS code misclassification,",
+                    "to HS code misclassification,",
                 ),
                 SubtitleCueSpec(
                     7.90,
@@ -294,8 +340,13 @@ def main() -> None:
             cues=(
                 SubtitleCueSpec(
                     0.50,
+                    4.40,
+                    "LoomPulse AI turns days of costly customs brokerage",
+                ),
+                SubtitleCueSpec(
+                    4.45,
                     8.05,
-                    "LoomPulse AI turns days of costly customs brokerage\ninto sub-second margin intelligence",
+                    "into sub-second margin intelligence",
                 ),
                 SubtitleCueSpec(
                     8.25,
@@ -326,6 +377,7 @@ def main() -> None:
         seg_videos: list[pathlib.Path] = []
         seg_audios: list[pathlib.Path] = []
         srt_blocks: list[str] = []
+        ass_dialogues: list[tuple[float, float, str]] = []
         cue_index = 1
         offset_sec = 0.0
 
@@ -341,6 +393,7 @@ def main() -> None:
                 srt_blocks.append(
                     f"{cue_index}\n{_fmt_srt_time(t_start)} --> {_fmt_srt_time(t_end)}\n{cue.text}\n"
                 )
+                ass_dialogues.append((t_start, t_end, cue.text))
                 cue_index += 1
 
             print(f"[STUDIO-VIDEO] {act.title} ({act.wav_name}) -> {act_dur:.2f}s across {len(act.cuts)} cuts")
@@ -399,15 +452,10 @@ def main() -> None:
             log_path,
         )
 
-        # Burn sleek Swiss minimalist bottom subtitles (charcoal translucent box, crisp white sans, MarginV=14)
-        srt_copy = tmp / "subs.srt"
-        srt_copy.write_text(OUTPUT_SRT.read_text(encoding="utf-8"), encoding="utf-8")
-        sub_style = (
-            "FontName=Helvetica Neue,FontSize=13,Bold=0,"
-            "PrimaryColour=&H00FFFFFF,OutlineColour=&H26111111,BackColour=&H26111111,"
-            "BorderStyle=3,Outline=5,Shadow=0,Alignment=2,MarginV=14,MarginL=120,MarginR=120"
-        )
-        sub_filter = f"subtitles='{_escape_ffmpeg_filter_path(srt_copy)}':force_style='{sub_style}'"
+        # Burn single-line Swiss minimalist subtitles into the dedicated 64px #111111 bottom bar
+        ass_path = tmp / "subs.ass"
+        ass_path.write_text(_build_ass_script(ass_dialogues), encoding="utf-8")
+        sub_filter = f"ass='{_escape_ffmpeg_filter_path(ass_path)}'"
 
         _run_ffmpeg(
             [
