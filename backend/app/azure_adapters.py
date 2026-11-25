@@ -55,7 +55,7 @@ AZURE_SERVICES_CATALOG: tuple[AzureServiceDescriptor, ...] = (
         bicep_resource_type="Microsoft.CognitiveServices/accounts (OpenAI)",
         role_in_loompulse="10-digit HS classification reasoning, BOM extraction & statutory clause explanations",
         env_vars=("AZURE_OPENAI_ENDPOINT", "AZURE_OPENAI_API_KEY", "AZURE_OPENAI_DEPLOYMENT"),
-        planned_sku="S0 Standard (gpt-4.1-mini + text-embedding-3-small)",
+        planned_sku="S0 Standard (gpt-4o-mini GlobalStandard)",
         projected_monthly_usd=18.50,
     ),
     AzureServiceDescriptor(
@@ -215,7 +215,10 @@ class AzureServiceHub:
         materials: str = "",
         origin_country: str = "CN",
     ) -> dict[str, Any]:
-        from llm_engine import analyze_sku_with_llm
+        try:
+            from llm_engine import analyze_sku_with_llm
+        except ImportError:
+            from ..llm_engine import analyze_sku_with_llm
 
         return analyze_sku_with_llm(
             product_name=product_name,
