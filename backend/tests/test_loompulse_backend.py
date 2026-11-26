@@ -660,7 +660,58 @@ def test_4agent_http_endpoints_ingest_bom_and_error_status_codes(
         with pytest.raises(urllib.error.HTTPError) as err_422:
             urllib.request.urlopen(req_neg, timeout=5)
         assert err_422.value.code == 422
+
+        # 5. Oversized HTTP payload (> MAX_PAYLOAD_BYTES * 2) returns 422 cleanly without reading unbounded body
+        big_body = ("x" * (MAX_PAYLOAD_BYTES * 2 + 1024)).encode("utf-8")
+        req_big = urllib.request.Request(
+            f"{base}/api/agents/ingest-bom",
+            data=big_body,
+            headers={"Content-Type": "text/plain"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as err_big:
+            urllib.request.urlopen(req_big, timeout=5)
+        assert err_big.value.code == 422
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_4agent_excel_utf8_bom_and_trailing_blank_csv_rows() -> None:
+    excel_csv = (
+        "\ufeffsku_code,product_name,materials,unit_price_usd,quantity,origin_country\n"
+        "EX-01,100W GaN Fast Wall Charger,GaN PCBA,12.00,500,CN\n"
+        ",,,,,\n"
+        "EX-02,Vacuum Insulated Stainless Steel Tumbler,304 steel,7.00,1000,CN\n"
+        ",,,,,\n"
+    )
+    res = run_multi_agent_bom_pipeline(content=excel_csv, filename="excel_export.csv")
+    assert res["detected_format"] == "csv"
+    assert res["summary"]["total_skus"] == 2
+    assert res["lines"][0]["sku_code"] == "EX-01"
+    assert res["lines"][1]["sku_code"] == "EX-02"
+
+
+def test_4agent_corridor_override_wins_over_json_default_while_preserving_line_dest() -> None:
+    preset = SAMPLE_INVOICES_BY_ID["smart_hardware_12sku"]
+    # Explicit default_target_market="EU-DE" must override JSON top-level "target_market": "US"
+    res_eu = run_multi_agent_bom_pipeline(
+        content=preset.content,
+        filename=preset.filename,
+        doc_format="json",
+        default_target_market="EU-DE",
+    )
+    assert all(ln["target_market"] == "EU-DE" for ln in res_eu["lines"])
+
+    # Per-line destination (Dest: EU-DE) in text manifest must still be respected even if default is JP
+    ad_preset = SAMPLE_INVOICES_BY_ID["antidumping_high_tariff"]
+    res_ad = run_multi_agent_bom_pipeline(
+        content=ad_preset.content,
+        filename=ad_preset.filename,
+        doc_format="text",
+        default_target_market="JP",
+    )
+    by_sku = {ln["sku_code"]: ln for ln in res_ad["lines"]}
+    assert by_sku["AD-EBK-01"]["target_market"] == "EU-DE"
+    assert by_sku["AD-SOL-02"]["target_market"] == "US"
 

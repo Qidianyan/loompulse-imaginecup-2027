@@ -330,13 +330,13 @@ def create_server(
                             doc_content = json.dumps(doc_content)
                         doc_filename = str(parsed_body.get("filename") or "uploaded_invoice.csv")
                         doc_format = str(parsed_body.get("format") or "auto")
-                        target_market = str(parsed_body.get("target_market") or "US")
+                        target_market = str(parsed_body.get("target_market") or "")
                     use_llm = bool(parsed_body.get("use_llm", False))
                 else:
                     doc_content = raw_text
                     doc_filename = str(self.headers.get("X-Filename") or "uploaded_invoice.txt")
                     doc_format = "csv" if "text/csv" in ctype else "auto"
-                    target_market = str(self.headers.get("X-Target-Market") or "US")
+                    target_market = str(self.headers.get("X-Target-Market") or "")
                     use_llm = False
 
                 try:

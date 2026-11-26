@@ -33,17 +33,10 @@ from typing import Any
 
 from .compliance_engine import audit_market_compliance, classify_hs_code
 from .hs_knowledge import HS_BY_CODE, HSRecord, MARKET_ORDER, MARKETS
-from .tariff_engine import (
-    LandedCostInput,
-    _origin_additional_multiplier,
-    _origin_mfn_multiplier,
-    calculate_market_economics,
-)
+from .tariff_engine import LandedCostInput, calculate_market_economics
 
 MAX_PAYLOAD_BYTES = 512 * 1024  # 512 KB ceiling for synchronous invoice ingestion
 MAX_LINE_ITEMS = 100
-
-VALID_ORIGINS = {"CN", "VN", "MX", "IN", "MY", "TH", "ID", "PL", "TR", "US", "DE", "JP", "KR", "TW"}
 
 # Category unit-price floors (USD FOB) for WTO Customs Valuation Agreement Art. 1/17 undervaluation screening
 UNDERVALUATION_FLOORS_USD: dict[str, float] = {
@@ -502,7 +495,7 @@ def _parse_json_document(content: str, default_target_market: str) -> tuple[list
             "exporter": str(parsed.get("exporter") or parsed.get("supplier") or "").strip(),
             "incoterms": str(parsed.get("incoterms") or "FOB").strip(),
         }
-        if parsed.get("target_market"):
+        if not default_target_market and parsed.get("target_market"):
             default_target_market = str(parsed["target_market"]).strip().upper()
         raw_items = parsed.get("items") or parsed.get("lines") or parsed.get("skus")
         if not isinstance(raw_items, list):
@@ -544,7 +537,8 @@ def _parse_json_document(content: str, default_target_market: str) -> tuple[list
 
 
 def _parse_csv_document(content: str, default_target_market: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    lines = [ln for ln in content.splitlines() if ln.strip()]
+    cleaned_content = content.lstrip("\ufeff")
+    lines = [ln for ln in cleaned_content.splitlines() if ln.strip()]
     if len(lines) < 2:
         raise PipelineValidationError(
             "CSV invoice must include a header row and at least one SKU data row.",
@@ -558,7 +552,7 @@ def _parse_csv_document(content: str, default_target_market: str) -> tuple[list[
             status_code=422,
             code="MALFORMED_DOCUMENT",
         )
-    headers_lower = {h.strip().lower() for h in reader.fieldnames if h}
+    headers_lower = {h.lstrip("\ufeff").strip().lower() for h in reader.fieldnames if h}
     has_name_col = bool(headers_lower & {"product_name", "product", "description", "item", "name", "goods"})
     has_price_col = bool(headers_lower & {"unit_price_usd", "fob_usd", "unit_price", "price", "fob", "value_usd"})
     if not (has_name_col and has_price_col):
@@ -569,21 +563,26 @@ def _parse_csv_document(content: str, default_target_market: str) -> tuple[list[
         )
 
     items: list[dict[str, Any]] = []
+    line_idx = 0
     try:
-        for idx, row in enumerate(reader, start=1):
-            if idx > MAX_LINE_ITEMS:
+        for row in reader:
+            if None in row and row[None]:
+                raise PipelineValidationError(
+                    f"Line {line_idx + 1}: malformed CSV column count (extra unquoted commas detected).",
+                    status_code=422,
+                    code="MALFORMED_DOCUMENT",
+                )
+            # Skip Excel-exported trailing blank rows consisting solely of empty commas
+            if all(not (str(v).strip() if v is not None else "") for k, v in row.items() if k is not None):
+                continue
+            line_idx += 1
+            if line_idx > MAX_LINE_ITEMS:
                 raise PipelineValidationError(
                     f"CSV exceeds synchronous limit of {MAX_LINE_ITEMS} SKU lines.",
                     status_code=422,
                     code="PAYLOAD_TOO_LARGE",
                 )
-            if None in row and row[None]:
-                raise PipelineValidationError(
-                    f"Line {idx}: malformed CSV column count (extra unquoted commas detected).",
-                    status_code=422,
-                    code="MALFORMED_DOCUMENT",
-                )
-            items.append(_normalize_line_dict(row, idx, default_target_market))
+            items.append(_normalize_line_dict(row, line_idx, default_target_market))
     except csv.Error as exc:
         raise PipelineValidationError(
             f"Malformed CSV syntax: {exc}",
@@ -958,16 +957,17 @@ def run_multi_agent_bom_pipeline(
     content: str,
     filename: str = "commercial_invoice.csv",
     doc_format: str = "auto",
-    default_target_market: str = "US",
+    default_target_market: str = "",
     use_llm: bool = False,
 ) -> dict[str, Any]:
     """Execute the full 4-Agent Autonomous Azure Customs & BOM Orchestration Pipeline."""
-    if not isinstance(content, str) or not content.strip():
+    if not isinstance(content, str) or not content.lstrip("\ufeff").strip():
         raise PipelineValidationError(
             "Invoice/BOM content cannot be empty. Upload a CSV, JSON, or commercial invoice text file.",
             status_code=400,
             code="EMPTY_INPUT",
         )
+    content = content.lstrip("\ufeff")
     raw_bytes = content.encode("utf-8")
     if len(raw_bytes) > MAX_PAYLOAD_BYTES:
         raise PipelineValidationError(
@@ -1043,7 +1043,7 @@ def run_multi_agent_bom_pipeline(
                 baseline_title=lead_cls["hs_title"],
                 timeout_sec=3.0,
             )
-        except Exception:
+        except (ImportError, OSError, ValueError, RuntimeError, KeyError):
             llm_summary = None
 
     a2_ms = round((time.perf_counter() - a2_t0) * 1000.0, 2)
