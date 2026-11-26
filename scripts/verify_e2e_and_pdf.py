@@ -181,13 +181,13 @@ def main() -> None:
                 pdf_page = browser.new_page(viewport={"width": 1280, "height": 720}, device_scale_factor=1.5)
                 pdf_page.goto(deck_html.as_uri(), wait_until="networkidle")
                 pdf_page.wait_for_timeout(600)
-                # Verify all 3 bespoke illustrations loaded cleanly (naturalWidth > 0)
+                # Verify all embedded illustrations & V6 live product plates loaded cleanly (naturalWidth > 0)
                 img_dims = pdf_page.evaluate(
                     "Array.from(document.images).map(i => ({src: i.getAttribute('src'), w: i.naturalWidth, h: i.naturalHeight}))"
                 )
-                print(f"[PDF] Embedded editorial illustrations verified: {img_dims}")
-                assert len(img_dims) == 3 and all(d["w"] > 200 for d in img_dims), (
-                    f"Embedded illustrations failed to load: {img_dims}"
+                print(f"[PDF] Embedded visual plates verified: {len(img_dims)} images")
+                assert len(img_dims) >= 7 and all(d["w"] > 200 for d in img_dims), (
+                    f"Embedded deck visual plates failed to load: {img_dims}"
                 )
 
                 pdf_page.pdf(

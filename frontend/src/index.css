@@ -964,6 +964,9 @@ textarea:focus-visible,
 }
 
 .chip-toggle {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
   border: 1px solid var(--border-strong);
   background: var(--white);
   color: var(--ink-secondary);
@@ -1154,7 +1157,7 @@ textarea:focus-visible,
   transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
 }
 
-.preset-pill-btn:hover:not(:disabled) {
+.preset-pill-btn:hover:not(:disabled):not(.active) {
   background: var(--surface);
   border-color: var(--ink);
 }
@@ -1532,6 +1535,10 @@ textarea:focus-visible,
   max-block-size: none;
   overflow-x: auto;
   overflow-y: visible;
+}
+
+.pipeline-table-wrapper .ledger-table thead {
+  position: static;
 }
 
 /* Line Inspector Panel */
