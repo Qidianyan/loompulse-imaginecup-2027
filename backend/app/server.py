@@ -283,6 +283,13 @@ def create_server(
                 except ValueError:
                     raw_len = 0
                 if raw_len > MAX_PAYLOAD_BYTES * 2:
+                    # Drain up to 4 MB in 64 KB chunks so HTTP/1.1 clients read the 422 JSON cleanly (no TCP RST)
+                    remaining = min(raw_len, 4 * 1024 * 1024)
+                    while remaining > 0:
+                        chunk = self.rfile.read(min(remaining, 65536))
+                        if not chunk:
+                            break
+                        remaining -= len(chunk)
                     self._send_json(
                         {
                             "error": f"Request payload exceeds maximum allowed size ({MAX_PAYLOAD_BYTES // 1024} KB).",
