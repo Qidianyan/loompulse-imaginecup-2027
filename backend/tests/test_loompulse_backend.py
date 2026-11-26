@@ -944,7 +944,59 @@ def test_stress_and_pdf_http_endpoints_end_to_end(
         with pytest.raises(urllib.error.HTTPError) as err_type:
             urllib.request.urlopen(req_bad_type, timeout=5)
         assert err_type.value.code == 400
+
+        # 7. POST /api/compliance/export-pdf (malformed direct report payload -> HTTP 422, never 500)
+        for bad_payload in (
+            {"report_type": "agent_pipeline", "pipeline_result": {"summary": "bad", "lines": "bad", "audit_fingerprint_sha256": "abc"}},
+            {"report_type": "tariff_stress", "stress_result": {"summary": 123, "params": {}, "stress_fingerprint_sha256": "abc"}},
+            {"report_type": "tariff_stress", "custom_items": "not-a-list"},
+        ):
+            req_malformed = urllib.request.Request(
+                f"{base}/api/compliance/export-pdf",
+                data=json.dumps(bad_payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with pytest.raises(urllib.error.HTTPError) as err_mal:
+                urllib.request.urlopen(req_malformed, timeout=5)
+            assert err_mal.value.code == 422
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_stress_custom_sku_optional_numeric_validation_and_fob_fallback() -> None:
+    # Explicit None unit_price_usd falls back cleanly to fob_usd
+    ok = run_tariff_stress_simulation(
+        35.0,
+        80.0,
+        10.0,
+        20.0,
+        custom_items=[
+            {"sku_code": "FB-1", "product_name": "GaN 100W Wall Charger", "unit_price_usd": None, "fob_usd": 12.0, "quantity": None, "annual_units": 2000}
+        ],
+    )
+    assert ok["summary"]["total_skus"] == 1
+    assert ok["summary"]["total_annual_units"] == 2000
+
+    # Invalid optional numeric fields must raise StressTestValidationError (422), never raw ValueError (500)
+    for bad_item in (
+        {"product_name": "GaN Charger", "unit_price_usd": 12.0, "quantity": 100, "weight_kg": "not-a-number"},
+        {"product_name": "GaN Charger", "unit_price_usd": 12.0, "quantity": 100, "retail_price_usd": -20.0},
+        {"product_name": "GaN Charger", "unit_price_usd": 12.0, "quantity": 100, "carbon_kg_per_unit": float("nan")},
+        {"product_name": "GaN Charger", "unit_price_usd": 12.0, "quantity": 100, "weight_kg": True},
+    ):
+        with pytest.raises(StressTestValidationError) as exc:
+            run_tariff_stress_simulation(35.0, 80.0, 10.0, 20.0, custom_items=[bad_item])
+        assert exc.value.status_code == 422
+
+
+def test_compliance_pdf_snake_case_summary_alias_compatibility() -> None:
+    preset = SAMPLE_INVOICES_BY_ID["fast_fashion_bom"]
+    pipe_res = run_multi_agent_bom_pipeline(content=preset.content, filename=preset.filename, doc_format="csv")
+    pipe_res["summary"].pop("totalSavingsUsd", None)
+    pdf_bytes = generate_agent_pipeline_pdf(pipe_res)
+    assert pdf_bytes.startswith(b"%PDF-1.4\n")
+    assert pipe_res["audit_fingerprint_sha256"].encode("ascii") in pdf_bytes
+
 

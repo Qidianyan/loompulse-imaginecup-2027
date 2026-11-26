@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .compliance_engine import classify_hs_code
-from .hs_knowledge import HS_BY_CODE, MARKET_ORDER, MARKETS
+from .hs_knowledge import HS_BY_CODE, MARKETS
 from .tariff_engine import LandedCostInput, calculate_market_economics
 
 EUR_TO_USD = 1.08
@@ -171,6 +171,8 @@ def _map_vertical_from_category(category: str) -> str:
 
 
 def _normalize_custom_skus(custom_items: list[dict[str, Any]]) -> list[PortfolioSkuSpec]:
+    if not isinstance(custom_items, list):
+        raise StressTestValidationError("custom_items must be a JSON array of SKU objects.", status_code=422)
     if not custom_items:
         raise StressTestValidationError("custom_items cannot be an empty list.", status_code=400, code="EMPTY_PORTFOLIO")
     if len(custom_items) > 100:
@@ -184,10 +186,26 @@ def _normalize_custom_skus(custom_items: list[dict[str, Any]]) -> list[Portfolio
         if not name:
             raise StressTestValidationError(f"Item {idx} missing 'product_name'.")
         sku = str(raw.get("sku_code") or f"BOM-{idx:03d}").strip()
-        fob = _validate_param(raw.get("unit_price_usd", raw.get("fob_usd", 0)), f"item[{idx}].unit_price_usd", 0.05, 50000.0)
-        qty = int(round(_validate_param(raw.get("quantity", raw.get("annual_units", 1000)), f"item[{idx}].quantity", 1, 10_000_000)))
-        retail = float(raw.get("retail_price_usd") or round(max(fob * 3.8, fob + 22.0), 2))
-        weight = float(raw.get("weight_kg") or 0.75)
+        raw_fob = raw.get("unit_price_usd")
+        if raw_fob is None:
+            raw_fob = raw.get("fob_usd", 0)
+        fob = _validate_param(raw_fob, f"item[{idx}].unit_price_usd", 0.05, 50000.0)
+        raw_qty = raw.get("quantity")
+        if raw_qty is None:
+            raw_qty = raw.get("annual_units", 1000)
+        qty = int(round(_validate_param(raw_qty, f"item[{idx}].quantity", 1, 10_000_000)))
+        raw_retail = raw.get("retail_price_usd")
+        retail = (
+            _validate_param(raw_retail, f"item[{idx}].retail_price_usd", 0.10, 500000.0)
+            if raw_retail is not None
+            else round(max(fob * 3.8, fob + 22.0), 2)
+        )
+        raw_weight = raw.get("weight_kg")
+        weight = (
+            _validate_param(raw_weight, f"item[{idx}].weight_kg", 0.01, 5000.0)
+            if raw_weight is not None
+            else 0.75
+        )
         origin = str(raw.get("origin_country") or "CN").strip().upper()
         mkt = str(raw.get("target_market") or "US").strip().upper()
         if mkt not in MARKETS:
@@ -199,7 +217,12 @@ def _normalize_custom_skus(custom_items: list[dict[str, Any]]) -> list[Portfolio
             hs_code = cls["hs_code"]
         rec = HS_BY_CODE[hs_code]
         vertical = _map_vertical_from_category(rec.category)
-        carbon_kg = float(raw.get("carbon_kg_per_unit") or DEFAULT_CARBON_KG_BY_CATEGORY[vertical])
+        raw_carbon = raw.get("carbon_kg_per_unit")
+        carbon_kg = (
+            _validate_param(raw_carbon, f"item[{idx}].carbon_kg_per_unit", 0.0, 50000.0)
+            if raw_carbon is not None
+            else DEFAULT_CARBON_KG_BY_CATEGORY[vertical]
+        )
         eu_share = 0.65 if mkt == "EU-DE" else 0.35
 
         specs.append(

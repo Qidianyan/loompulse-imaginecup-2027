@@ -90,6 +90,7 @@ export function TariffShockStudio({ activeAgentBom }: TariffShockStudioProps) {
 
       setLoading(true);
       setError('');
+      setPdfNotice('');
 
       const useBom = mode === 'agentBom' && bom && bom.lines.length > 0;
       const customItems = useBom
@@ -124,6 +125,7 @@ export function TariffShockStudio({ activeAgentBom }: TariffShockStudioProps) {
       } catch (err) {
         if (reqId !== requestSeqRef.current) return;
         if (err instanceof DOMException && err.name === 'AbortError') return;
+        setResult(null);
         setError(err instanceof Error ? err.message : 'Macro tariff stress test failed');
       } finally {
         if (reqId === requestSeqRef.current) {
@@ -195,40 +197,50 @@ export function TariffShockStudio({ activeAgentBom }: TariffShockStudioProps) {
   const activePreset = MACRO_PRESETS.find((p) => p.id === activePresetId) || null;
   const rescueSummary = result ? computeStressRescueSummary(result) : null;
 
-  // Compute Swiss SVG CFO EBITDA Bridge Waterfall geometry cleanly (zero blue/cyan/purple)
-  const waterfallBars = (() => {
-    if (!result) return [];
+  // Compute Swiss SVG CFO EBITDA Bridge Waterfall geometry cleanly (handles both positive & negative EBITDA)
+  const waterfallGeometry = (() => {
+    if (!result) return { bars: [], zeroY: 192 };
     const nodes = result.waterfall;
-    const baseline = Math.max(1, Math.abs(nodes[0]?.amount_usd || 1));
-    const maxVal = Math.max(
-      baseline,
-      ...nodes.map((n) => Math.abs(n.amount_usd)),
-      result.summary.rerouted_ebitda_usd,
-      result.summary.baseline_ebitda_usd
-    );
+    const levels: number[] = [0];
+    let probe = nodes[0]?.amount_usd || 0;
+    levels.push(probe);
+    for (const node of nodes) {
+      if (node.kind === 'total' || node.kind === 'subtotal') {
+        levels.push(node.amount_usd);
+        probe = node.amount_usd;
+      } else {
+        probe += node.amount_usd;
+        levels.push(probe);
+      }
+    }
+    const maxVal = Math.max(1, ...levels);
+    const minVal = Math.min(0, ...levels);
+    const domainMax = maxVal * 1.14;
+    const domainMin = minVal < 0 ? minVal * 1.18 : 0;
+    const span = Math.max(1, domainMax - domainMin);
+
     const chartTop = 28;
     const chartBot = 192;
     const chartH = chartBot - chartTop;
-    const scaleY = (v: number) => chartBot - (Math.max(0, v) / (maxVal * 1.12)) * chartH;
+    const scaleY = (v: number) => chartTop + ((domainMax - v) / span) * chartH;
+    const zeroY = scaleY(0);
 
     let running = nodes[0]?.amount_usd || 0;
-    return nodes.map((node, idx) => {
+    const bars = nodes.map((node, idx) => {
       let y1: number;
       let y2: number;
+      let endLevel: number;
       if (node.kind === 'total' || node.kind === 'subtotal') {
-        y1 = scaleY(Math.max(0, node.amount_usd));
-        y2 = chartBot;
+        y1 = scaleY(node.amount_usd);
+        y2 = zeroY;
         running = node.amount_usd;
-      } else if (node.kind === 'negative') {
-        const nextVal = running + node.amount_usd;
-        y1 = scaleY(Math.max(0, running));
-        y2 = scaleY(Math.max(0, nextVal));
-        running = nextVal;
+        endLevel = node.amount_usd;
       } else {
         const nextVal = running + node.amount_usd;
-        y1 = scaleY(Math.max(0, nextVal));
-        y2 = scaleY(Math.max(0, running));
+        y1 = scaleY(running);
+        y2 = scaleY(nextVal);
         running = nextVal;
+        endLevel = nextVal;
       }
       const barTop = Math.min(y1, y2);
       const barH = Math.max(4, Math.abs(y2 - y1));
@@ -247,10 +259,14 @@ export function TariffShockStudio({ activeAgentBom }: TariffShockStudioProps) {
         w: 96,
         barTop,
         barH,
+        endY: scaleY(endLevel),
+        isBelowZero: (node.kind === 'total' || node.kind === 'subtotal') && node.amount_usd < 0,
         fill,
       };
     });
+    return { bars, zeroY };
   })();
+  const waterfallBars = waterfallGeometry.bars;
 
   return (
     <div className="stack-16" data-testid="tariff-shock-studio">
@@ -476,8 +492,10 @@ export function TariffShockStudio({ activeAgentBom }: TariffShockStudioProps) {
                 {result.summary.breached_after_reroute_count}
               </div>
               <div className="kpi-detail">
-                Avg margin {result.summary.shocked_avg_margin_pct.toFixed(1)}% →{' '}
-                {result.summary.rerouted_avg_margin_pct.toFixed(1)}% (floor {marginFloorPct}%)
+                {rescueSummary.breachesEliminated} rescued · avg{' '}
+                {result.summary.shocked_avg_margin_pct.toFixed(1)}% →{' '}
+                {result.summary.rerouted_avg_margin_pct.toFixed(1)}% (floor{' '}
+                {result.params.target_margin_floor_pct.toFixed(0)}%)
               </div>
             </div>
 
@@ -532,7 +550,14 @@ export function TariffShockStudio({ activeAgentBom }: TariffShockStudioProps) {
                 style={{ width: '100%', height: 'auto', display: 'block', maxHeight: 260 }}
                 data-testid="stress-waterfall-svg"
               >
-                <line x1={20} y1={192} x2={828} y2={192} stroke="#C9CBC8" strokeWidth={1} />
+                <line
+                  x1={20}
+                  y1={waterfallGeometry.zeroY}
+                  x2={828}
+                  y2={waterfallGeometry.zeroY}
+                  stroke="#C9CBC8"
+                  strokeWidth={1}
+                />
                 {waterfallBars.map((b, idx) => {
                   const nextBar = waterfallBars[idx + 1];
                   const valText =
@@ -541,20 +566,23 @@ export function TariffShockStudio({ activeAgentBom }: TariffShockStudioProps) {
                       : formatCompactDollars(b.amount_usd);
                   const shortLabels = [
                     'Baseline EBITDA',
-                    `Sec. 301 (+${sec301Pct}%)`,
-                    `EU CBAM (EUR ${cbamEur})`,
+                    `Sec. 301 (+${result.params.us_section301_shock_pct.toFixed(0)}%)`,
+                    `EU CBAM (EUR ${result.params.eu_cbam_eur_per_ton.toFixed(0)})`,
                     'Shocked EBITDA',
                     'AI Origin Rescue',
                     'Post-Rescue EBITDA',
                   ];
+                  const labelY = b.isBelowZero
+                    ? Math.min(202, b.barTop + b.barH + 13)
+                    : Math.max(16, b.barTop - 8);
                   return (
                     <g key={b.id}>
                       {nextBar && (
                         <line
                           x1={b.x + b.w}
-                          y1={b.kind === 'negative' ? b.barTop + b.barH : b.barTop}
+                          y1={b.endY}
                           x2={nextBar.x}
-                          y2={b.kind === 'negative' ? b.barTop + b.barH : b.barTop}
+                          y2={b.endY}
                           stroke="#C9CBC8"
                           strokeDasharray="3 3"
                           strokeWidth={1}
@@ -570,7 +598,7 @@ export function TariffShockStudio({ activeAgentBom }: TariffShockStudioProps) {
                       />
                       <text
                         x={b.x + b.w / 2}
-                        y={Math.max(16, b.barTop - 8)}
+                        y={labelY}
                         fontSize="12"
                         fontWeight="700"
                         fill={b.fill}
@@ -581,7 +609,7 @@ export function TariffShockStudio({ activeAgentBom }: TariffShockStudioProps) {
                       </text>
                       <text
                         x={b.x + b.w / 2}
-                        y={214}
+                        y={218}
                         fontSize="11.5"
                         fontWeight="600"
                         fill="#111111"

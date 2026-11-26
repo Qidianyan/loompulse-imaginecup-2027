@@ -444,7 +444,14 @@ def create_server(
                 if report_type == "agent_pipeline":
                     try:
                         pipe_res = body.get("pipeline_result")
-                        if isinstance(pipe_res, dict) and {"summary", "lines", "audit_fingerprint_sha256"}.issubset(pipe_res.keys()):
+                        if pipe_res is not None:
+                            if (
+                                not isinstance(pipe_res, dict)
+                                or not isinstance(pipe_res.get("summary"), dict)
+                                or not isinstance(pipe_res.get("lines"), list)
+                                or not str(pipe_res.get("audit_fingerprint_sha256") or "").strip()
+                            ):
+                                raise ValueError("Invalid pipeline_result structure; expected dict with summary, lines, and audit_fingerprint_sha256.")
                             resolved_pipe = pipe_res
                         else:
                             sample_id = str(body.get("sample_id") or "").strip()
@@ -485,7 +492,7 @@ def create_server(
                                 "Access-Control-Expose-Headers": "X-Audit-SHA256, Content-Disposition",
                             },
                         )
-                    except (PipelineValidationError, KeyError, TypeError) as exc:
+                    except (PipelineValidationError, KeyError, TypeError, ValueError, AttributeError) as exc:
                         status_code = exc.status_code if isinstance(exc, PipelineValidationError) else 422
                         code_str = exc.code if isinstance(exc, PipelineValidationError) else "INVALID_REPORT_PAYLOAD"
                         self._send_json({"error": str(exc), "code": code_str}, status=status_code)
@@ -494,7 +501,14 @@ def create_server(
                 if report_type == "tariff_stress":
                     try:
                         st_res = body.get("stress_result")
-                        if isinstance(st_res, dict) and {"summary", "params", "stress_fingerprint_sha256"}.issubset(st_res.keys()):
+                        if st_res is not None:
+                            if (
+                                not isinstance(st_res, dict)
+                                or not isinstance(st_res.get("summary"), dict)
+                                or not isinstance(st_res.get("params"), dict)
+                                or not str(st_res.get("stress_fingerprint_sha256") or "").strip()
+                            ):
+                                raise ValueError("Invalid stress_result structure; expected dict with summary, params, and stress_fingerprint_sha256.")
                             resolved_st = st_res
                         else:
                             resolved_st = run_tariff_stress_simulation(
@@ -524,7 +538,7 @@ def create_server(
                                 "Access-Control-Expose-Headers": "X-Audit-SHA256, Content-Disposition",
                             },
                         )
-                    except (StressTestValidationError, KeyError, TypeError) as exc:
+                    except (StressTestValidationError, KeyError, TypeError, ValueError, AttributeError) as exc:
                         status_code = exc.status_code if isinstance(exc, StressTestValidationError) else 422
                         code_str = exc.code if isinstance(exc, StressTestValidationError) else "INVALID_REPORT_PAYLOAD"
                         self._send_json({"error": str(exc), "code": code_str}, status=status_code)
