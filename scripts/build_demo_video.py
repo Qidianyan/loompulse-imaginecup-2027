@@ -36,10 +36,10 @@ CODE_ROOT = PROJECT_ROOT / "code" / "loompulse-ai"
 BACKEND_ROOT = CODE_ROOT / "backend"
 FRONTEND_DIST = CODE_ROOT / "frontend" / "dist"
 MATERIALS_DIR = PROJECT_ROOT / "materials"
-STUDIO_AUDIO_DIR = pathlib.Path("./materials/studio_audio")
-V6_SLIDES_DIR = pathlib.Path(
-    "./workspace"
+STUDIO_AUDIO_DIR = pathlib.Path(
+    os.environ.get("LOOMPULSE_STUDIO_AUDIO_DIR", "./materials/studio_audio")
 )
+DECK_HTML = MATERIALS_DIR / "LoomPulse_ImagineCup2027_PitchDeck.html"
 OUTPUT_MP4 = MATERIALS_DIR / "LoomPulse_ImagineCup2027_Demo_1080p.mp4"
 OUTPUT_SRT = MATERIALS_DIR / "LoomPulse_ImagineCup2027_Demo_1080p.srt"
 
@@ -307,14 +307,29 @@ def _record_live_v6_clips(tmp_dir: pathlib.Path) -> dict[str, pathlib.Path]:
             c4.close()
             clips["live_azure"] = raw4
 
+            # Render required V6 deck slides on the fly into tmp_dir (100% portable, zero hardcoded scratch path)
+            slides_dir = tmp_dir / "slides_1080p"
+            slides_dir.mkdir(parents=True, exist_ok=True)
+            deck_pg = browser.new_page(viewport={"width": 1280, "height": 720}, device_scale_factor=1.5)
+            deck_pg.goto(DECK_HTML.resolve().as_uri(), wait_until="networkidle")
+            deck_pg.wait_for_timeout(500)
+            deck_pg.add_style_tag(content=".viewer-hud { display: none !important; } .deck { gap: 0; padding: 0; }")
+            slide_nodes = deck_pg.locator("section.slide")
+            for slide_num in (1, 2, 8, 12):
+                out_png = slides_dir / f"slide_{slide_num:02d}.png"
+                slide_nodes.nth(slide_num - 1).screenshot(path=str(out_png))
+                clips[f"slide_{slide_num:02d}"] = out_png
+            deck_pg.close()
+
             browser.close()
     finally:
         server.shutdown()
         server.server_close()
 
     for name, path in clips.items():
-        dur = _probe_duration(path)
-        print(f"[LIVE-CAPTURE] {name}: {path.name} ({dur:.2f}s)")
+        if name.startswith("live_"):
+            dur = _probe_duration(path)
+            print(f"[LIVE-CAPTURE] {name}: {path.name} ({dur:.2f}s)")
     return clips
 
 
@@ -439,8 +454,8 @@ def main() -> None:
                 title="Act 1 · Global Trade Margin Crisis & LoomPulse AI V6",
                 wav_name="act1_problem.wav",
                 cuts=(
-                    VisualCut(V6_SLIDES_DIR / "slide_01.png", "image", 0.36, "gentle_in"),
-                    VisualCut(V6_SLIDES_DIR / "slide_02.png", "image", 0.32, "gentle_out"),
+                    VisualCut(live_clips["slide_01"], "image", 0.36, "gentle_in"),
+                    VisualCut(live_clips["slide_02"], "image", 0.32, "gentle_out"),
                     VisualCut(live_clips["live_desk"], "video", 0.32),
                 ),
                 cues=(
@@ -486,8 +501,8 @@ def main() -> None:
                 title="Act 4 · Unit Economics, Path to $10.8M ARR & Microsoft Co-Sell",
                 wav_name="act4_outro.wav",
                 cuts=(
-                    VisualCut(V6_SLIDES_DIR / "slide_08.png", "image", 0.44, "static_subtle"),
-                    VisualCut(V6_SLIDES_DIR / "slide_12.png", "image", 0.56, "gentle_in"),
+                    VisualCut(live_clips["slide_08"], "image", 0.44, "static_subtle"),
+                    VisualCut(live_clips["slide_12"], "image", 0.56, "gentle_in"),
                 ),
                 cues=(
                     SubtitleCueSpec(0.50, 4.40, "LoomPulse AI turns days of costly customs brokerage"),
