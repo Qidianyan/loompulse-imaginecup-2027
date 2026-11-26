@@ -34,6 +34,13 @@ from .compliance_engine import (
 )
 from .database import LoomPulseDatabase
 from .hs_knowledge import HS_CATALOG, get_market_summary, search_hs_catalog
+from .multi_agent_pipeline import (
+    MAX_PAYLOAD_BYTES,
+    SAMPLE_INVOICES_BY_ID,
+    PipelineValidationError,
+    list_sample_invoices,
+    run_multi_agent_bom_pipeline,
+)
 from .tariff_engine import LandedCostInput, simulate_all_markets
 
 
@@ -57,6 +64,8 @@ def build_openapi_spec() -> dict[str, Any]:
             "/api/v1/audits": {"get": {"summary": "List recent persisted compliance audits"}},
             "/api/v1/audits/{audit_id}/dossier": {"get": {"summary": "Download Markdown or JSON Customs Compliance Dossier"}},
             "/api/v1/azure/status": {"get": {"summary": "Inspect 10-service Azure architecture, $1/service gate & OpenTelemetry spans"}},
+            "/api/agents/samples": {"get": {"summary": "List 3 curated multi-SKU commercial invoice & BOM presets"}},
+            "/api/agents/ingest-bom": {"post": {"summary": "Execute 4-Agent Autonomous Azure BOM & Commercial Invoice Pipeline (CSV/JSON/Text)"}},
         },
     }
 
@@ -240,6 +249,10 @@ def create_server(
                 self._send_json(status_payload)
                 return
 
+            if path in {"/api/agents/samples", "/api/v1/agents/samples"}:
+                self._send_json({"samples": list_sample_invoices()})
+                return
+
             # Static SPA fallback when running single-container deployment
             if app_ctx.static_dir.exists():
                 rel = path.lstrip("/") or "index.html"
@@ -263,6 +276,94 @@ def create_server(
             t0 = time.perf_counter()
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path.rstrip("/")
+
+            if path in {"/api/agents/ingest-bom", "/api/v1/agents/ingest-bom"}:
+                try:
+                    raw_len = int(self.headers.get("Content-Length", "0"))
+                except ValueError:
+                    raw_len = 0
+                if raw_len > MAX_PAYLOAD_BYTES * 2:
+                    self._send_json(
+                        {
+                            "error": f"Request payload exceeds maximum allowed size ({MAX_PAYLOAD_BYTES // 1024} KB).",
+                            "code": "PAYLOAD_TOO_LARGE",
+                        },
+                        status=422,
+                    )
+                    return
+
+                ctype = (self.headers.get("Content-Type") or "").lower()
+                raw_bytes = self.rfile.read(raw_len) if raw_len > 0 else b""
+                raw_text = raw_bytes.decode("utf-8", errors="replace")
+
+                if "application/json" in ctype or (not ctype and raw_text.lstrip().startswith("{")):
+                    try:
+                        parsed_body = json.loads(raw_text) if raw_text.strip() else {}
+                    except json.JSONDecodeError as exc:
+                        self._send_json(
+                            {"error": f"Malformed JSON request body: {exc.msg}", "code": "MALFORMED_JSON"},
+                            status=400,
+                        )
+                        return
+                    if not isinstance(parsed_body, dict):
+                        self._send_json(
+                            {"error": "JSON request body must be an object with 'content' or 'sample_id'.", "code": "INVALID_BODY"},
+                            status=400,
+                        )
+                        return
+                    sample_id = str(parsed_body.get("sample_id") or "").strip()
+                    if sample_id and not parsed_body.get("content"):
+                        preset = SAMPLE_INVOICES_BY_ID.get(sample_id)
+                        if preset is None:
+                            self._send_json(
+                                {"error": f"Unknown sample_id: {sample_id}", "code": "UNKNOWN_SAMPLE"},
+                                status=400,
+                            )
+                            return
+                        doc_content = preset.content
+                        doc_filename = preset.filename
+                        doc_format = preset.format
+                        target_market = str(parsed_body.get("target_market") or preset.target_market)
+                    else:
+                        doc_content = parsed_body.get("content", "")
+                        if not isinstance(doc_content, str):
+                            doc_content = json.dumps(doc_content)
+                        doc_filename = str(parsed_body.get("filename") or "uploaded_invoice.csv")
+                        doc_format = str(parsed_body.get("format") or "auto")
+                        target_market = str(parsed_body.get("target_market") or "US")
+                    use_llm = bool(parsed_body.get("use_llm", False))
+                else:
+                    doc_content = raw_text
+                    doc_filename = str(self.headers.get("X-Filename") or "uploaded_invoice.txt")
+                    doc_format = "csv" if "text/csv" in ctype else "auto"
+                    target_market = str(self.headers.get("X-Target-Market") or "US")
+                    use_llm = False
+
+                try:
+                    pipeline_result = run_multi_agent_bom_pipeline(
+                        content=doc_content,
+                        filename=doc_filename,
+                        doc_format=doc_format,
+                        default_target_market=target_market,
+                        use_llm=use_llm,
+                    )
+                    self._record_op(
+                        "agents.ingest_bom_4agent",
+                        t0,
+                        200,
+                        "Azure AI Foundry / Multi-Agent Orchestrator",
+                        {
+                            "filename": doc_filename,
+                            "format": pipeline_result["detected_format"],
+                            "skus": pipeline_result["summary"]["total_skus"],
+                            "savings_usd": pipeline_result["summary"]["totalSavingsUsd"],
+                            "sha256": pipeline_result["audit_fingerprint_sha256"][:16],
+                        },
+                    )
+                    self._send_json(pipeline_result, status=200)
+                except PipelineValidationError as exc:
+                    self._send_json({"error": exc.message, "code": exc.code}, status=exc.status_code)
+                return
 
             try:
                 body = self._read_json_body()

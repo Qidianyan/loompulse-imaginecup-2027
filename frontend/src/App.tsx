@@ -1,15 +1,25 @@
 import { useCallback, useEffect, useState } from 'react';
 import { fetchAzureStatus, fetchSavedSkus } from './api';
+import { AgentPipelineStudio } from './components/AgentPipelineStudio';
 import { AzureCloudConsole } from './components/AzureCloudConsole';
 import { BrandMark } from './components/BrandMark';
 import { ComplianceAuditor } from './components/ComplianceAuditor';
 import { TariffSimulator } from './components/TariffSimulator';
 import type { AzureStatusPayload, FullAuditResult, SavedSkuRecord } from './types';
 
-type WorkspaceView = 'tariff' | 'compliance' | 'azure';
+type WorkspaceView = 'tariff' | 'agents' | 'compliance' | 'azure';
+
+function resolveInitialView(): WorkspaceView {
+  if (typeof window === 'undefined') return 'tariff';
+  const param = new URLSearchParams(window.location.search).get('view');
+  if (param === 'agents' || param === 'compliance' || param === 'azure' || param === 'tariff') {
+    return param;
+  }
+  return 'tariff';
+}
 
 export default function App() {
-  const [activeView, setActiveView] = useState<WorkspaceView>('tariff');
+  const [activeView, setActiveView] = useState<WorkspaceView>(resolveInitialView);
   const [skus, setSkus] = useState<SavedSkuRecord[]>([]);
   const [activeSkuId, setActiveSkuId] = useState<string>('');
   const [selectedMarket, setSelectedMarket] = useState<string>('US');
@@ -86,6 +96,15 @@ export default function App() {
             <button
               type="button"
               className="nav-btn"
+              aria-current={activeView === 'agents' ? 'page' : undefined}
+              onClick={() => setActiveView('agents')}
+              data-testid="nav-agents"
+            >
+              4-Agent Pipeline
+            </button>
+            <button
+              type="button"
+              className="nav-btn"
               aria-current={activeView === 'compliance' ? 'page' : undefined}
               onClick={() => setActiveView('compliance')}
               data-testid="nav-compliance"
@@ -138,6 +157,8 @@ export default function App() {
                 }}
               />
             )}
+
+            {activeView === 'agents' && <AgentPipelineStudio />}
 
             {activeView === 'compliance' && activeSku && (
               <ComplianceAuditor
