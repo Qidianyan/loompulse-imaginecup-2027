@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   detectInvoiceFormat,
+  exportComplianceDossierPdf,
   fetchAgentSampleInvoices,
   formatCurrency,
   formatWholeDollars,
@@ -12,6 +13,10 @@ import type {
   MultiAgentPipelineResponse,
   SampleInvoicePreset,
 } from '../types';
+
+interface AgentPipelineStudioProps {
+  onPipelineCompleted?: (result: MultiAgentPipelineResponse) => void;
+}
 
 const TARGET_MARKETS = ['US', 'EU-DE', 'UK', 'JP', 'SA', 'AE', 'AU', 'MX'] as const;
 
@@ -42,7 +47,7 @@ const AGENT_SHELLS = [
   },
 ] as const;
 
-export function AgentPipelineStudio() {
+export function AgentPipelineStudio({ onPipelineCompleted }: AgentPipelineStudioProps = {}) {
   const [samples, setSamples] = useState<SampleInvoicePreset[]>([]);
   const [activeSampleId, setActiveSampleId] = useState<string>('smart_hardware_12sku');
   const [filename, setFilename] = useState<string>('shenzhen_smart_hardware_12sku_packing.json');
@@ -58,6 +63,8 @@ export function AgentPipelineStudio() {
   const [pipelineError, setPipelineError] = useState<string>('');
   const [result, setResult] = useState<MultiAgentPipelineResponse | null>(null);
   const [copiedHash, setCopiedHash] = useState<boolean>(false);
+  const [exportingPdf, setExportingPdf] = useState<boolean>(false);
+  const [pdfNotice, setPdfNotice] = useState<string>('');
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const relayTimersRef = useRef<number[]>([]);
@@ -108,6 +115,7 @@ export function AgentPipelineStudio() {
         );
         if (reqId !== requestSeqRef.current) return;
         setResult(resp);
+        onPipelineCompleted?.(resp);
         setActiveRelayStep(4);
         setSelectedLineNo(resp.lines[0]?.line_no ?? null);
       } catch (err) {
@@ -268,6 +276,30 @@ export function AgentPipelineStudio() {
     a.download = `LoomPulse_4Agent_Audit_${result.audit_fingerprint_sha256.slice(0, 12)}.json`;
     a.click();
     URL.revokeObjectURL(url);
+  }
+
+  async function handleExportCompliancePdf() {
+    if (!result) return;
+    setExportingPdf(true);
+    setPdfNotice('');
+    setPipelineError('');
+    try {
+      const { blob, filename: pdfName, sha256 } = await exportComplianceDossierPdf({
+        report_type: 'agent_pipeline',
+        pipeline_result: result,
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = pdfName;
+      a.click();
+      URL.revokeObjectURL(url);
+      setPdfNotice(`Exported ${pdfName} (${(blob.size / 1024).toFixed(1)} KB, SHA-256 ${sha256.slice(0, 12)})`);
+    } catch (err) {
+      setPipelineError(err instanceof Error ? err.message : 'Compliance PDF export failed');
+    } finally {
+      setExportingPdf(false);
+    }
   }
 
   const savingsMeta = result ? summarizePipelineSavings(result) : null;
@@ -467,9 +499,25 @@ export function AgentPipelineStudio() {
               >
                 Export Audit JSON
               </button>
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={() => void handleExportCompliancePdf()}
+                disabled={exportingPdf}
+                data-testid="export-agent-pdf-btn"
+              >
+                {exportingPdf ? 'Compiling PDF…' : 'Export Compliance Dossier (.PDF)'}
+              </button>
             </div>
           )}
         </div>
+
+        {pdfNotice && (
+          <div className="pdf-notice-bar" role="status" style={{ marginBottom: 12 }} data-testid="agent-pdf-notice">
+            <span className="badge badge-sage">PDF Verified</span>
+            <span className="mono">{pdfNotice}</span>
+          </div>
+        )}
 
         <div className="agent-relay-grid" data-testid="agent-relay-grid">
           {AGENT_SHELLS.map((shell) => {

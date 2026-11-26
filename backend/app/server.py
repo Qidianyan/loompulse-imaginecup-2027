@@ -32,6 +32,7 @@ from .compliance_engine import (
     render_compliance_dossier_markdown,
     run_full_sku_audit,
 )
+from .compliance_pdf import generate_agent_pipeline_pdf, generate_tariff_stress_pdf
 from .database import LoomPulseDatabase
 from .hs_knowledge import HS_CATALOG, get_market_summary, search_hs_catalog
 from .multi_agent_pipeline import (
@@ -42,6 +43,11 @@ from .multi_agent_pipeline import (
     run_multi_agent_bom_pipeline,
 )
 from .tariff_engine import LandedCostInput, simulate_all_markets
+from .tariff_stress_tester import (
+    StressTestValidationError,
+    list_portfolio_summary,
+    run_tariff_stress_simulation,
+)
 
 
 def build_openapi_spec() -> dict[str, Any]:
@@ -66,6 +72,9 @@ def build_openapi_spec() -> dict[str, Any]:
             "/api/v1/azure/status": {"get": {"summary": "Inspect 10-service Azure architecture, $1/service gate & OpenTelemetry spans"}},
             "/api/agents/samples": {"get": {"summary": "List 3 curated multi-SKU commercial invoice & BOM presets"}},
             "/api/agents/ingest-bom": {"post": {"summary": "Execute 4-Agent Autonomous Azure BOM & Commercial Invoice Pipeline (CSV/JSON/Text)"}},
+            "/api/stress/portfolio": {"get": {"summary": "Inspect flagship 50-SKU supply-chain portfolio & CFO shock presets"}},
+            "/api/stress/simulate": {"post": {"summary": "Run 50-SKU (or custom BOM) macro Section 301 + EU CBAM tariff shock & AI origin rescue simulation"}},
+            "/api/compliance/export-pdf": {"post": {"summary": "Export multi-page SHA-256 sealed enterprise Customs Compliance Dossier PDF"}},
         },
     }
 
@@ -122,11 +131,24 @@ def create_server(
             download_filename: str | None = None,
         ) -> None:
             body = text.encode("utf-8")
+            self._send_binary(body, content_type=content_type, status=status, download_filename=download_filename)
+
+        def _send_binary(
+            self,
+            body: bytes,
+            content_type: str = "application/octet-stream",
+            status: int = 200,
+            download_filename: str | None = None,
+            extra_headers: dict[str, str] | None = None,
+        ) -> None:
             self.send_response(status)
             self._send_cors_headers()
             self.send_header("Content-Type", content_type)
             if download_filename:
                 self.send_header("Content-Disposition", f'attachment; filename="{download_filename}"')
+            if extra_headers:
+                for hk, hv in extra_headers.items():
+                    self.send_header(hk, hv)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -253,6 +275,10 @@ def create_server(
                 self._send_json({"samples": list_sample_invoices()})
                 return
 
+            if path in {"/api/stress/portfolio", "/api/v1/stress/portfolio"}:
+                self._send_json(list_portfolio_summary())
+                return
+
             # Static SPA fallback when running single-container deployment
             if app_ctx.static_dir.exists():
                 rel = path.lstrip("/") or "index.html"
@@ -376,6 +402,138 @@ def create_server(
                 body = self._read_json_body()
             except (ValueError, json.JSONDecodeError) as exc:
                 self._send_json({"error": f"Invalid JSON payload: {exc}"}, status=400)
+                return
+
+            if path in {"/api/stress/simulate", "/api/v1/stress/simulate"}:
+                try:
+                    custom_items = body.get("custom_items")
+                    if custom_items is not None and not isinstance(custom_items, list):
+                        raise StressTestValidationError("custom_items must be an array of SKU objects.", status_code=422)
+                    stress_res = run_tariff_stress_simulation(
+                        us_section301_shock_pct=body.get("us_section301_shock_pct", 35.0),
+                        eu_cbam_eur_per_ton=body.get("eu_cbam_eur_per_ton", 85.0),
+                        nearshore_logistics_premium_pct=body.get("nearshore_logistics_premium_pct", 10.0),
+                        target_margin_floor_pct=body.get("target_margin_floor_pct", 20.0),
+                        custom_items=custom_items,
+                        portfolio_label=str(body.get("portfolio_label") or "50-SKU Flagship Cross-Border Portfolio"),
+                    )
+                    self._record_op(
+                        "stress.simulate_portfolio",
+                        t0,
+                        200,
+                        "Azure Container Apps Tariff Stress Engine",
+                        {
+                            "skus": stress_res["summary"]["total_skus"],
+                            "shock_pct": stress_res["params"]["us_section301_shock_pct"],
+                            "rescued_usd": stress_res["summary"]["rescued_margin_usd"],
+                        },
+                    )
+                    self._send_json(stress_res, status=200)
+                except StressTestValidationError as exc:
+                    self._send_json({"error": exc.message, "code": exc.code}, status=exc.status_code)
+                return
+
+            if path in {"/api/compliance/export-pdf", "/api/v1/compliance/export-pdf"}:
+                report_type = str(body.get("report_type") or "").strip().lower()
+                if not report_type:
+                    if body.get("stress_result") or "us_section301_shock_pct" in body:
+                        report_type = "tariff_stress"
+                    else:
+                        report_type = "agent_pipeline"
+
+                if report_type == "agent_pipeline":
+                    try:
+                        pipe_res = body.get("pipeline_result")
+                        if isinstance(pipe_res, dict) and {"summary", "lines", "audit_fingerprint_sha256"}.issubset(pipe_res.keys()):
+                            resolved_pipe = pipe_res
+                        else:
+                            sample_id = str(body.get("sample_id") or "").strip()
+                            if sample_id and not body.get("content"):
+                                preset = SAMPLE_INVOICES_BY_ID.get(sample_id)
+                                if preset is None:
+                                    self._send_json({"error": f"Unknown sample_id: {sample_id}", "code": "UNKNOWN_SAMPLE"}, status=400)
+                                    return
+                                resolved_pipe = run_multi_agent_bom_pipeline(
+                                    content=preset.content,
+                                    filename=preset.filename,
+                                    doc_format=preset.format,
+                                    default_target_market=str(body.get("target_market") or preset.target_market),
+                                )
+                            else:
+                                resolved_pipe = run_multi_agent_bom_pipeline(
+                                    content=str(body.get("content") or ""),
+                                    filename=str(body.get("filename") or "commercial_invoice.csv"),
+                                    doc_format=str(body.get("format") or "auto"),
+                                    default_target_market=str(body.get("target_market") or ""),
+                                )
+                        pdf_bytes = generate_agent_pipeline_pdf(resolved_pipe)
+                        sha_hex = str(resolved_pipe["audit_fingerprint_sha256"])
+                        self._record_op(
+                            "compliance.export_pdf_agent",
+                            t0,
+                            200,
+                            "Azure Blob Storage / Compliance PDF",
+                            {"bytes": len(pdf_bytes), "sha256": sha_hex[:16]},
+                        )
+                        self._send_binary(
+                            pdf_bytes,
+                            content_type="application/pdf",
+                            status=200,
+                            download_filename=f"LoomPulse_Compliance_Dossier_{sha_hex[:12]}.pdf",
+                            extra_headers={
+                                "X-Audit-SHA256": sha_hex,
+                                "Access-Control-Expose-Headers": "X-Audit-SHA256, Content-Disposition",
+                            },
+                        )
+                    except (PipelineValidationError, KeyError, TypeError) as exc:
+                        status_code = exc.status_code if isinstance(exc, PipelineValidationError) else 422
+                        code_str = exc.code if isinstance(exc, PipelineValidationError) else "INVALID_REPORT_PAYLOAD"
+                        self._send_json({"error": str(exc), "code": code_str}, status=status_code)
+                    return
+
+                if report_type == "tariff_stress":
+                    try:
+                        st_res = body.get("stress_result")
+                        if isinstance(st_res, dict) and {"summary", "params", "stress_fingerprint_sha256"}.issubset(st_res.keys()):
+                            resolved_st = st_res
+                        else:
+                            resolved_st = run_tariff_stress_simulation(
+                                us_section301_shock_pct=body.get("us_section301_shock_pct", 35.0),
+                                eu_cbam_eur_per_ton=body.get("eu_cbam_eur_per_ton", 85.0),
+                                nearshore_logistics_premium_pct=body.get("nearshore_logistics_premium_pct", 10.0),
+                                target_margin_floor_pct=body.get("target_margin_floor_pct", 20.0),
+                                custom_items=body.get("custom_items"),
+                                portfolio_label=str(body.get("portfolio_label") or "50-SKU Flagship Cross-Border Portfolio"),
+                            )
+                        pdf_bytes = generate_tariff_stress_pdf(resolved_st)
+                        sha_hex = str(resolved_st["stress_fingerprint_sha256"])
+                        self._record_op(
+                            "compliance.export_pdf_stress",
+                            t0,
+                            200,
+                            "Azure Blob Storage / Compliance PDF",
+                            {"bytes": len(pdf_bytes), "sha256": sha_hex[:16]},
+                        )
+                        self._send_binary(
+                            pdf_bytes,
+                            content_type="application/pdf",
+                            status=200,
+                            download_filename=f"LoomPulse_Tariff_Stress_Dossier_{sha_hex[:12]}.pdf",
+                            extra_headers={
+                                "X-Audit-SHA256": sha_hex,
+                                "Access-Control-Expose-Headers": "X-Audit-SHA256, Content-Disposition",
+                            },
+                        )
+                    except (StressTestValidationError, KeyError, TypeError) as exc:
+                        status_code = exc.status_code if isinstance(exc, StressTestValidationError) else 422
+                        code_str = exc.code if isinstance(exc, StressTestValidationError) else "INVALID_REPORT_PAYLOAD"
+                        self._send_json({"error": str(exc), "code": code_str}, status=status_code)
+                    return
+
+                self._send_json(
+                    {"error": f"Unsupported report_type: {report_type!r}. Use 'agent_pipeline' or 'tariff_stress'.", "code": "INVALID_REPORT_TYPE"},
+                    status=400,
+                )
                 return
 
             if path == "/api/v1/simulate":

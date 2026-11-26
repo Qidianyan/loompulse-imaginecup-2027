@@ -342,3 +342,92 @@ export interface MultiAgentPipelineResponse {
   findings: AgentRiskFinding[];
   llm_lead_memo?: AIReasoningReport | null;
 }
+
+export interface StressWaterfallNode {
+  id: string;
+  label: string;
+  kind: 'total' | 'subtotal' | 'negative' | 'positive';
+  amount_usd: number;
+}
+
+export interface StressCategorySummary {
+  vertical: string;
+  sku_count: number;
+  revenue_usd: number;
+  baseline_duty_usd: number;
+  shocked_duty_and_cbam_usd: number;
+  ebitda_exposure_usd: number;
+  rescued_margin_usd: number;
+  breached_before: number;
+  breached_after: number;
+}
+
+export interface StressSkuRow {
+  sku_code: string;
+  product_name: string;
+  vertical: string;
+  hs_code: string;
+  origin_country: string;
+  primary_market: string;
+  annual_units: number;
+  annual_revenue_usd: number;
+  baseline_duty_rate_pct: number;
+  shocked_duty_rate_pct: number;
+  rerouted_duty_rate_pct: number;
+  baseline_duty_usd: number;
+  shocked_duty_and_cbam_usd: number;
+  cbam_levy_usd: number;
+  baseline_margin_pct: number;
+  shocked_margin_pct: number;
+  rerouted_margin_pct: number;
+  ebitda_exposure_usd: number;
+  rescued_margin_usd: number;
+  recommended_origin: string;
+  recommended_route: string;
+  floor_breached_shock: boolean;
+  floor_breached_post: boolean;
+  action_tier: 'URGENT_REROUTE' | 'REPRICE_ALERT' | 'OPTIMIZE_ORIGIN' | 'RESILIENT';
+}
+
+export interface TariffStressResponse {
+  engine_version: string;
+  executed_at_utc: string;
+  duration_ms: number;
+  source_mode: 'flagship-50sku-portfolio' | 'active-4agent-bom';
+  portfolio_label: string;
+  stress_fingerprint_sha256: string;
+  params: {
+    us_section301_shock_pct: number;
+    eu_cbam_eur_per_ton: number;
+    nearshore_logistics_premium_pct: number;
+    target_margin_floor_pct: number;
+  };
+  summary: {
+    total_skus: number;
+    total_annual_units: number;
+    total_annual_revenue_usd: number;
+    baseline_total_duty_usd: number;
+    shocked_total_duty_usd: number;
+    shocked_cbam_levy_usd: number;
+    shocked_total_duty_and_cbam_usd: number;
+    rerouted_total_duty_and_cbam_usd: number;
+    tariff_shock_delta_usd: number;
+    baseline_ebitda_usd: number;
+    shocked_ebitda_usd: number;
+    rerouted_ebitda_usd: number;
+    ebitda_exposure_usd: number;
+    rescued_margin_usd: number;
+    rescuedMarginUsd: number;
+    rescue_recovery_pct: number;
+    baseline_avg_margin_pct: number;
+    shocked_avg_margin_pct: number;
+    rerouted_avg_margin_pct: number;
+    breached_before_reroute_count: number;
+    breached_after_reroute_count: number;
+    skus_recommended_to_reroute: number;
+  };
+  waterfall: StressWaterfallNode[];
+  category_breakdown: StressCategorySummary[];
+  top_urgent_skus: StressSkuRow[];
+  skus: StressSkuRow[];
+}
