@@ -56,6 +56,8 @@ def classify_hs_code(
             "alternatives": [],
         }
 
+    name_lower = product_name.lower()
+    name_tokens = set(re.findall(r"[a-z0-9\-]+", name_lower))
     corpus = f"{product_name} {description} {materials}".lower()
     tokens = set(re.findall(r"[a-z0-9\-]+", corpus))
 
@@ -66,15 +68,22 @@ def classify_hs_code(
         for kw in rec.keywords:
             if kw in corpus:
                 weight = 22.0 if " " in kw else 14.0
-                if kw in product_name.lower():
-                    weight *= 1.45
+                if kw in name_lower:
+                    weight *= 2.2
+                elif kw not in description.lower():
+                    # Secondary BOM material mention (e.g. internal battery inside a speaker)
+                    weight *= 0.7
                 score += weight
                 signals.append(f"keyword:{kw}")
-        title_words = set(re.findall(r"[a-z0-9]+", rec.title.lower()))
-        overlap = title_words & tokens - {"and", "for", "with", "the", "of", "or", "in"}
-        if overlap:
-            score += len(overlap) * 4.5
-            signals.extend(f"heading:{w}" for w in sorted(overlap)[:3])
+        title_words = set(re.findall(r"[a-z0-9]+", rec.title.lower())) - {"and", "for", "with", "the", "of", "or", "in"}
+        name_overlap = title_words & name_tokens
+        other_overlap = (title_words & tokens) - name_overlap
+        if name_overlap:
+            score += len(name_overlap) * 7.5
+            signals.extend(f"heading:{w}" for w in sorted(name_overlap)[:3])
+        if other_overlap:
+            score += len(other_overlap) * 3.0
+            signals.extend(f"spec:{w}" for w in sorted(other_overlap)[:2])
         if rec.category.lower() in corpus:
             score += 8.0
             signals.append(f"category:{rec.category}")

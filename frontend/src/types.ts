@@ -237,3 +237,108 @@ export interface AzureStatusPayload {
     }>;
   };
 }
+
+export interface SampleInvoicePreset {
+  sample_id: string;
+  title: string;
+  subtitle: string;
+  format: 'csv' | 'json' | 'text';
+  filename: string;
+  target_market: string;
+  sku_count: number;
+  highlight_badge: string;
+  content: string;
+}
+
+export interface AgentStageReport {
+  agent_id: string;
+  step: number;
+  name: string;
+  azure_service: string;
+  status: 'COMPLETED' | 'RUNNING' | 'IDLE';
+  duration_ms: number;
+  summary: string;
+  citations: string[];
+  metrics: Record<string, string | number>;
+}
+
+export interface AgentRiskFinding {
+  line_no?: number;
+  sku_code?: string;
+  category: string;
+  severity: 'CRITICAL' | 'HIGH' | 'WARN';
+  code: string;
+  message: string;
+}
+
+export interface AgentPipelineLineResult {
+  line_no: number;
+  sku_code: string;
+  product_name: string;
+  materials: string;
+  unit_price_usd: number;
+  quantity: number;
+  line_value_usd: number;
+  origin_country: string;
+  target_market: string;
+  missing_fields: string[];
+  anomalies: string[];
+  hs_code: string;
+  hs6_code: string;
+  hs_title: string;
+  category: string;
+  gri_rule: string;
+  confidence: number;
+  tariff_citation: string;
+  original_duty_rate_pct: number;
+  optimized_duty_rate_pct: number;
+  original_duty_usd: number;
+  optimized_duty_usd: number;
+  savings_usd: number;
+  recommended_origin: string;
+  fta_program: string;
+  lowest_duty_corridor: string;
+  risk_level: 'CRITICAL' | 'HIGH' | 'WATCH' | 'CLEAR';
+  risk_findings: AgentRiskFinding[];
+  compliance_blocks: number;
+  compliance_readiness_pct: number;
+}
+
+export interface CorridorManifestSummary {
+  market_code: string;
+  market_name: string;
+  total_duty_usd: number;
+  total_landed_usd: number;
+  avg_duty_rate_pct: number;
+}
+
+export interface MultiAgentPipelineResponse {
+  pipeline_version: string;
+  executed_at_utc: string;
+  filename: string;
+  detected_format: 'csv' | 'json' | 'text';
+  document_meta: Record<string, string>;
+  total_duration_ms: number;
+  audit_fingerprint_sha256: string;
+  summary: {
+    total_skus: number;
+    total_units: number;
+    total_declared_value_usd: number;
+    total_original_duty_usd: number;
+    total_optimized_duty_usd: number;
+    total_savings_usd: number;
+    totalSavingsUsd: number;
+    savings_pct: number;
+    avg_confidence_pct: number;
+    critical_risk_count: number;
+    high_risk_count: number;
+    ad_cvd_alerts: number;
+    undervaluation_alerts: number;
+    anomaly_lines: number;
+  };
+  agents: AgentStageReport[];
+  corridor_summary: CorridorManifestSummary[];
+  lines: AgentPipelineLineResult[];
+  findings: AgentRiskFinding[];
+  llm_lead_memo?: AIReasoningReport | null;
+}

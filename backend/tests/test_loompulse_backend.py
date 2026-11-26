@@ -34,6 +34,13 @@ from app.compliance_engine import (
 )
 from app.database import LoomPulseDatabase
 from app.hs_knowledge import HS_BY_CODE, HS_CATALOG, MARKET_ORDER, MARKETS, search_hs_catalog
+from app.multi_agent_pipeline import (
+    MAX_PAYLOAD_BYTES,
+    SAMPLE_INVOICES,
+    SAMPLE_INVOICES_BY_ID,
+    PipelineValidationError,
+    run_multi_agent_bom_pipeline,
+)
 from app.server import LoomPulseAppContext, create_server
 from app.tariff_engine import LandedCostInput, calculate_market_economics, simulate_all_markets
 from llm_engine import (
@@ -429,4 +436,231 @@ def test_bicep_iac_10_services_and_secret_hygiene() -> None:
             continue
         content = path.read_text(encoding="utf-8", errors="ignore")
         assert not secret_pat.search(content), f"Potential hardcoded secret detected in {path}"
+
+
+def test_4agent_csv_fast_fashion_bom_and_savings_conservation() -> None:
+    preset = SAMPLE_INVOICES_BY_ID["fast_fashion_bom"]
+    res = run_multi_agent_bom_pipeline(
+        content=preset.content,
+        filename=preset.filename,
+        doc_format="csv",
+        default_target_market="US",
+    )
+    assert res["detected_format"] == "csv"
+    assert len(res["agents"]) == 4
+    assert [a["step"] for a in res["agents"]] == [1, 2, 3, 4]
+    assert all(a["status"] == "COMPLETED" and a["duration_ms"] >= 0.0 for a in res["agents"])
+    assert len(res["lines"]) == 6
+    assert len(res["corridor_summary"]) == 8
+
+    by_sku = {ln["sku_code"]: ln for ln in res["lines"]}
+    assert by_sku["FF-TEE-101"]["hs_code"] == "6109.10.0012"
+    assert by_sku["FF-LEG-103"]["hs_code"] == "6204.63.9010"
+    assert by_sku["FF-JKT-104"]["hs_code"] == "6201.40.7511"
+    assert by_sku["FF-SNK-106"]["hs_code"] == "6404.11.9020"
+    assert all("WCO GRI" in ln["gri_rule"] for ln in res["lines"])
+
+    # Exact mathematical conservation across every line and summary total
+    sum_orig = round(sum(ln["original_duty_usd"] for ln in res["lines"]), 2)
+    sum_opt = round(sum(ln["optimized_duty_usd"] for ln in res["lines"]), 2)
+    sum_save = round(sum(ln["savings_usd"] for ln in res["lines"]), 2)
+    assert res["summary"]["total_original_duty_usd"] == pytest.approx(sum_orig, abs=0.02)
+    assert res["summary"]["total_optimized_duty_usd"] == pytest.approx(sum_opt, abs=0.02)
+    assert res["summary"]["totalSavingsUsd"] == pytest.approx(round(sum_orig - sum_opt, 2), abs=0.02)
+    assert res["summary"]["total_savings_usd"] == res["summary"]["totalSavingsUsd"]
+    assert sum_save == pytest.approx(res["summary"]["totalSavingsUsd"], abs=0.05)
+    assert res["summary"]["totalSavingsUsd"] > 10000.0
+
+
+def test_4agent_json_smart_hardware_12sku_manifest() -> None:
+    preset = SAMPLE_INVOICES_BY_ID["smart_hardware_12sku"]
+    res = run_multi_agent_bom_pipeline(
+        content=preset.content,
+        filename=preset.filename,
+        doc_format="auto",
+        default_target_market="US",
+    )
+    assert res["detected_format"] == "json"
+    assert res["summary"]["total_skus"] == 12
+    assert len(res["lines"]) == 12
+    assert res["document_meta"]["invoice_no"] == "INV-SZ-2027-0412"
+
+    by_sku = {ln["sku_code"]: ln for ln in res["lines"]}
+    assert by_sku["HW-001"]["hs_code"] == "8517.62.0090"
+    assert by_sku["HW-002"]["hs_code"] == "8507.60.0020"
+    assert by_sku["HW-003"]["hs_code"] == "8504.40.8500"
+    assert by_sku["HW-006"]["hs_code"] == "8518.22.0000"
+    assert any(f["code"] == "IATA-UN3480" for f in by_sku["HW-002"]["risk_findings"])
+    assert res["summary"]["totalSavingsUsd"] > 20000.0
+
+
+def test_4agent_plain_text_antidumping_and_undervaluation_flags() -> None:
+    preset = SAMPLE_INVOICES_BY_ID["antidumping_high_tariff"]
+    res = run_multi_agent_bom_pipeline(
+        content=preset.content,
+        filename=preset.filename,
+        doc_format="text",
+        default_target_market="US",
+    )
+    assert res["detected_format"] == "text"
+    assert res["summary"]["total_skus"] == 5
+    assert res["summary"]["ad_cvd_alerts"] >= 4
+    assert res["summary"]["undervaluation_alerts"] >= 1
+
+    by_sku = {ln["sku_code"]: ln for ln in res["lines"]}
+    assert by_sku["AD-EBK-01"]["hs_code"] == "8711.60.0050"
+    assert by_sku["AD-EBK-01"]["risk_level"] == "CRITICAL"
+    assert by_sku["AD-SOL-02"]["hs_code"] == "8504.40.9580"
+    assert by_sku["AD-CER-05"]["hs_code"] == "6912.00.4810"
+    assert any(f["code"] == "WTO-VAL-ART17" for f in by_sku["AD-CER-05"]["risk_findings"])
+
+
+def test_4agent_missing_optional_fields_flagged_explicitly() -> None:
+    csv_missing = (
+        "product_name,unit_price_usd,quantity\n"
+        "GaN USB-C 100W Wall Charger,12.50,500\n"
+    )
+    res = run_multi_agent_bom_pipeline(content=csv_missing, filename="partial.csv")
+    assert res["summary"]["anomaly_lines"] == 1
+    line = res["lines"][0]
+    assert "materials" in line["missing_fields"]
+    assert "origin_country" in line["missing_fields"]
+    assert any(f["code"] == "DOC-MISSING-META" for f in line["risk_findings"])
+
+
+def test_4agent_sha256_fingerprint_determinism_and_tamper_sensitivity() -> None:
+    csv_base = (
+        "sku_code,product_name,materials,unit_price_usd,quantity,origin_country\n"
+        "DET-01,Bluetooth Wireless Earbuds,ABS + Li-ion,15.00,1000,CN\n"
+    )
+    csv_tampered = (
+        "sku_code,product_name,materials,unit_price_usd,quantity,origin_country\n"
+        "DET-01,Bluetooth Wireless Earbuds,ABS + Li-ion,15.01,1000,CN\n"
+    )
+    r1 = run_multi_agent_bom_pipeline(content=csv_base, filename="a.csv")
+    r2 = run_multi_agent_bom_pipeline(content=csv_base, filename="b.csv")
+    r3 = run_multi_agent_bom_pipeline(content=csv_tampered, filename="a.csv")
+    assert len(r1["audit_fingerprint_sha256"]) == 64
+    assert r1["audit_fingerprint_sha256"] == r2["audit_fingerprint_sha256"]
+    assert r1["audit_fingerprint_sha256"] != r3["audit_fingerprint_sha256"]
+
+
+def test_4agent_boundary_validation_empty_oversized_malformed_and_negative() -> None:
+    with pytest.raises(PipelineValidationError) as exc_empty:
+        run_multi_agent_bom_pipeline(content="   \n  ", filename="empty.csv")
+    assert exc_empty.value.status_code == 400
+    assert exc_empty.value.code == "EMPTY_INPUT"
+
+    oversized = "sku_code,product_name,unit_price_usd,quantity\n" + ("A,Charger,10,1\n" * 40000)
+    assert len(oversized.encode("utf-8")) > MAX_PAYLOAD_BYTES
+    with pytest.raises(PipelineValidationError) as exc_big:
+        run_multi_agent_bom_pipeline(content=oversized, filename="huge.csv")
+    assert exc_big.value.status_code == 422
+    assert exc_big.value.code == "PAYLOAD_TOO_LARGE"
+
+    with pytest.raises(PipelineValidationError) as exc_json:
+        run_multi_agent_bom_pipeline(content="{not valid json", filename="bad.json", doc_format="json")
+    assert exc_json.value.status_code == 422
+    assert exc_json.value.code == "MALFORMED_DOCUMENT"
+
+    with pytest.raises(PipelineValidationError) as exc_csv:
+        run_multi_agent_bom_pipeline(content="col_a,col_b\n1,2\n", filename="bad.csv", doc_format="csv")
+    assert exc_csv.value.status_code == 422
+    assert exc_csv.value.code == "MALFORMED_DOCUMENT"
+
+    neg_csv = "sku_code,product_name,unit_price_usd,quantity\nNEG-1,GaN Charger,-14.50,200\n"
+    with pytest.raises(PipelineValidationError) as exc_neg:
+        run_multi_agent_bom_pipeline(content=neg_csv, filename="neg.csv", doc_format="csv")
+    assert exc_neg.value.status_code == 422
+    assert exc_neg.value.code == "INVALID_LINE_ITEM"
+
+    zero_qty_csv = "sku_code,product_name,unit_price_usd,quantity\nZQ-1,GaN Charger,14.50,0\n"
+    with pytest.raises(PipelineValidationError) as exc_qty:
+        run_multi_agent_bom_pipeline(content=zero_qty_csv, filename="zq.csv", doc_format="csv")
+    assert exc_qty.value.status_code == 422
+
+
+def test_4agent_freeform_text_negative_price_blocked() -> None:
+    bad_text = "1. 100W GaN Charger - 200 pcs @ -$11.50, Origin: CN, Material: GaN PCBA"
+    with pytest.raises(PipelineValidationError) as exc:
+        run_multi_agent_bom_pipeline(content=bad_text, filename="bad_invoice.txt", doc_format="text")
+    assert exc.value.status_code == 422
+    assert exc.value.code == "INVALID_LINE_ITEM"
+
+
+def test_4agent_http_endpoints_ingest_bom_and_error_status_codes(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LOOMPULSE_QUIET_LOGS", "1")
+    monkeypatch.setenv("LOOMPULSE_LLM_OFFLINE", "1")
+    ctx = LoomPulseAppContext(
+        db_path=tmp_path / "test_agents.db",
+        artifact_dir=tmp_path / "dossiers",
+        static_dir=tmp_path / "no_static",
+    )
+    server = create_server(host="127.0.0.1", port=0, context=ctx)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{port}"
+
+    try:
+        with urllib.request.urlopen(f"{base}/api/agents/samples", timeout=5) as resp:
+            assert resp.status == 200
+            samples_data = json.loads(resp.read().decode("utf-8"))
+            assert len(samples_data["samples"]) == len(SAMPLE_INVOICES) == 3
+
+        # 1. Valid JSON sample_id execution
+        req = urllib.request.Request(
+            f"{base}/api/agents/ingest-bom",
+            data=json.dumps({"sample_id": "smart_hardware_12sku"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            assert resp.status == 200
+            body = json.loads(resp.read().decode("utf-8"))
+            assert body["summary"]["total_skus"] == 12
+            assert len(body["agents"]) == 4
+            assert len(body["audit_fingerprint_sha256"]) == 64
+
+        # 2. Raw text/csv upload directly to /api/agents/ingest-bom
+        raw_csv = b"sku_code,product_name,materials,unit_price_usd,quantity,origin_country\nRAW-1,Stainless Tumbler,304 steel,7.20,800,CN\n"
+        req_csv = urllib.request.Request(
+            f"{base}/api/agents/ingest-bom",
+            data=raw_csv,
+            headers={"Content-Type": "text/csv", "X-Filename": "direct.csv"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req_csv, timeout=5) as resp:
+            assert resp.status == 200
+            body_csv = json.loads(resp.read().decode("utf-8"))
+            assert body_csv["lines"][0]["hs_code"] == "9617.00.1000"
+
+        # 3. Empty content returns HTTP 400 (never 500)
+        req_empty = urllib.request.Request(
+            f"{base}/api/agents/ingest-bom",
+            data=json.dumps({"content": "   "}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as err_400:
+            urllib.request.urlopen(req_empty, timeout=5)
+        assert err_400.value.code == 400
+
+        # 4. Negative unit price returns HTTP 422 (never 500)
+        req_neg = urllib.request.Request(
+            f"{base}/api/agents/ingest-bom",
+            data=json.dumps(
+                {"content": "sku_code,product_name,unit_price_usd,quantity\nX1,Speaker,-5.00,100\n", "format": "csv"}
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as err_422:
+            urllib.request.urlopen(req_neg, timeout=5)
+        assert err_422.value.code == 422
+    finally:
+        server.shutdown()
+        server.server_close()
 

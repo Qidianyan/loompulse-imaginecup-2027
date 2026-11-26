@@ -5,6 +5,8 @@ import type {
   ClassificationResult,
   EconomicsReport,
   FullAuditResult,
+  MultiAgentPipelineResponse,
+  SampleInvoicePreset,
   SavedSkuRecord,
 } from './types';
 
@@ -103,12 +105,80 @@ export async function fetchAzureStatus(): Promise<AzureStatusPayload> {
   return requestJson('/api/v1/azure/status');
 }
 
+export async function fetchAgentSampleInvoices(): Promise<{ samples: SampleInvoicePreset[] }> {
+  return requestJson('/api/agents/samples');
+}
+
+export async function runAgentBomPipeline(payload: {
+  content?: string;
+  sample_id?: string;
+  filename?: string;
+  format?: 'auto' | 'csv' | 'json' | 'text';
+  target_market?: string;
+  use_llm?: boolean;
+}): Promise<MultiAgentPipelineResponse> {
+  const res = await fetch(`${API_BASE}/api/agents/ingest-bom`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    let msg = `API ${res.status}`;
+    try {
+      const errBody = (await res.json()) as { error?: string; code?: string };
+      if (errBody.error) {
+        msg = errBody.code ? `${errBody.code}: ${errBody.error}` : errBody.error;
+      }
+    } catch {
+      const raw = await res.text();
+      if (raw) msg = `API ${res.status}: ${raw}`;
+    }
+    throw new Error(msg);
+  }
+  return (await res.json()) as MultiAgentPipelineResponse;
+}
+
 export function formatCurrency(value: number): string {
   const sign = value < 0 ? '-' : '';
   return `${sign}$${Math.abs(value).toFixed(2)}`;
 }
 
+export function formatWholeDollars(value: number): string {
+  const sign = value < 0 ? '-' : '';
+  return `${sign}$${Math.round(Math.abs(value)).toLocaleString('en-US')}`;
+}
+
 export function formatSignedDollars(value: number): string {
   const rounded = Math.round(value);
   return `${rounded >= 0 ? '+' : '-'}$${Math.abs(rounded).toLocaleString('en-US')}`;
+}
+
+export function detectInvoiceFormat(filename: string, content: string): 'csv' | 'json' | 'text' {
+  const lower = filename.trim().toLowerCase();
+  if (lower.endsWith('.json')) return 'json';
+  if (lower.endsWith('.csv')) return 'csv';
+  const trimmed = content.trimStart();
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) return 'json';
+  const firstLine = trimmed.split(/\r?\n/, 1)[0] || '';
+  if (firstLine.includes(',') && /(sku|product|item|price|fob|qty|quantity)/i.test(firstLine)) {
+    return 'csv';
+  }
+  return 'text';
+}
+
+export function summarizePipelineSavings(result: MultiAgentPipelineResponse): {
+  savingsUsd: number;
+  dutyReductionPct: number;
+  flaggedLineCount: number;
+} {
+  const lineSum = result.lines.reduce((acc, ln) => acc + ln.savings_usd, 0);
+  const savingsUsd = Number(lineSum.toFixed(2));
+  const dutyReductionPct =
+    result.summary.total_original_duty_usd > 0
+      ? Number(((savingsUsd / result.summary.total_original_duty_usd) * 100).toFixed(1))
+      : 0;
+  const flaggedLineCount = result.lines.filter(
+    (ln) => ln.risk_level === 'CRITICAL' || ln.risk_level === 'HIGH' || ln.missing_fields.length > 0
+  ).length;
+  return { savingsUsd, dutyReductionPct, flaggedLineCount };
 }
