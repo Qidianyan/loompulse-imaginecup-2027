@@ -200,7 +200,7 @@ export function AzureCloudConsole({ status, onRefresh, refreshing }: AzureCloudC
           <span className="badge badge-pass">{status.imagine_cup_gate_status}</span>
         </div>
 
-        <div tabIndex={0} role="region" aria-label="10 Azure Services Provisioning Ledger" className="table-wrapper">
+        <div tabIndex={0} role="region" aria-label="10 Azure Services Provisioning Ledger" className="table-wrapper pipeline-table-wrapper">
           <table className="ledger-table">
             <thead>
               <tr>
@@ -255,7 +255,7 @@ export function AzureCloudConsole({ status, onRefresh, refreshing }: AzureCloudC
           <span className="badge badge-pass">SLA {status.telemetry.availability_sla_pct.toFixed(2)}%</span>
         </div>
 
-        <div tabIndex={0} role="region" aria-label="Recent OpenTelemetry spans" className="table-wrapper">
+        <div tabIndex={0} role="region" aria-label="Recent OpenTelemetry spans" className="table-wrapper pipeline-table-wrapper">
           <table className="ledger-table">
             <thead>
               <tr>
