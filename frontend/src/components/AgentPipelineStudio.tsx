@@ -70,6 +70,8 @@ export function AgentPipelineStudio({ onPipelineCompleted }: AgentPipelineStudio
   const relayTimersRef = useRef<number[]>([]);
   const requestSeqRef = useRef<number>(0);
   const abortCtrlRef = useRef<AbortController | null>(null);
+  const onPipelineCompletedRef = useRef(onPipelineCompleted);
+  onPipelineCompletedRef.current = onPipelineCompleted;
 
   const clearRelayTimers = useCallback(() => {
     for (const id of relayTimersRef.current) {
@@ -94,6 +96,7 @@ export function AgentPipelineStudio({ onPipelineCompleted }: AgentPipelineStudio
       clearRelayTimers();
       setRunning(true);
       setPipelineError('');
+      setPdfNotice('');
       setActiveRelayStep(1);
 
       relayTimersRef.current.push(
@@ -115,7 +118,7 @@ export function AgentPipelineStudio({ onPipelineCompleted }: AgentPipelineStudio
         );
         if (reqId !== requestSeqRef.current) return;
         setResult(resp);
-        onPipelineCompleted?.(resp);
+        onPipelineCompletedRef.current?.(resp);
         setActiveRelayStep(4);
         setSelectedLineNo(resp.lines[0]?.line_no ?? null);
       } catch (err) {

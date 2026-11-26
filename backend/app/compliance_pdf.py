@@ -412,11 +412,14 @@ def generate_agent_pipeline_pdf(pipeline_result: dict[str, Any]) -> bytes:
         ],
     )
 
+    total_savings = summary.get("totalSavingsUsd", summary.get("total_savings_usd"))
+    if total_savings is None:
+        raise KeyError("summary missing totalSavingsUsd / total_savings_usd")
     pdf.draw_kpi_strip(
         [
             ("DECLARED CUSTOMS FOB", _fmt_whole_usd(summary["total_declared_value_usd"]), f"{summary['total_units']:,} total units", C_INK),
             ("BASELINE IMPORT DUTY", _fmt_whole_usd(summary["total_original_duty_usd"]), "Declared origin schedule", C_TERRA),
-            ("TOTAL FTA DUTY SAVINGS", _fmt_whole_usd(summary["totalSavingsUsd"]), f"-{summary['savings_pct']:.1f}% duty reduction", C_SAGE),
+            ("TOTAL FTA DUTY SAVINGS", _fmt_whole_usd(total_savings), f"-{summary['savings_pct']:.1f}% duty reduction", C_SAGE),
             ("AUDIT RISK PROFILE", f"{summary['critical_risk_count']} Crit / {summary['high_risk_count']} High", f"AD/CVD: {summary['ad_cvd_alerts']} | Underval: {summary['undervaluation_alerts']}", C_TERRA if summary["critical_risk_count"] > 0 else C_SAGE),
         ]
     )
@@ -566,11 +569,14 @@ def generate_tariff_stress_pdf(stress_result: dict[str, Any]) -> bytes:
         ],
     )
 
+    rescued_val = summary.get("rescued_margin_usd", summary.get("rescuedMarginUsd"))
+    if rescued_val is None:
+        raise KeyError("summary missing rescued_margin_usd / rescuedMarginUsd")
     pdf.draw_kpi_strip(
         [
             ("PORTFOLIO REVENUE", _fmt_whole_usd(summary["total_annual_revenue_usd"]), f"{summary['total_skus']} SKUs | {summary['total_annual_units']:,} units", C_INK),
             ("UNMITIGATED EBITDA HIT", f"-{_fmt_whole_usd(summary['ebitda_exposure_usd'])}", f"Tax+CBAM {_fmt_whole_usd(summary['shocked_total_duty_and_cbam_usd'])}", C_TERRA),
-            ("AI RESCUED MARGIN", f"+{_fmt_whole_usd(summary['rescued_margin_usd'])}", f"{summary['rescue_recovery_pct']:.1f}% shock recovered", C_SAGE),
+            ("AI RESCUED MARGIN", f"+{_fmt_whole_usd(rescued_val)}", f"{summary['rescue_recovery_pct']:.1f}% shock recovered", C_SAGE),
             ("MARGIN FLOOR BREACHES", f"{summary['breached_before_reroute_count']} -> {summary['breached_after_reroute_count']}", f"{summary['skus_recommended_to_reroute']} SKUs rerouted", C_SAGE if summary["breached_after_reroute_count"] <= summary["breached_before_reroute_count"] else C_TERRA),
         ]
     )
