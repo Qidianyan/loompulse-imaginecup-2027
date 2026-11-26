@@ -32,6 +32,7 @@ from app.compliance_engine import (
     render_compliance_dossier_markdown,
     run_full_sku_audit,
 )
+from app.compliance_pdf import generate_agent_pipeline_pdf, generate_tariff_stress_pdf
 from app.database import LoomPulseDatabase
 from app.hs_knowledge import HS_BY_CODE, HS_CATALOG, MARKET_ORDER, MARKETS, search_hs_catalog
 from app.multi_agent_pipeline import (
@@ -43,6 +44,13 @@ from app.multi_agent_pipeline import (
 )
 from app.server import LoomPulseAppContext, create_server
 from app.tariff_engine import LandedCostInput, calculate_market_economics, simulate_all_markets
+from app.tariff_stress_tester import (
+    PORTFOLIO_50_SKUS,
+    PORTFOLIO_CATEGORIES,
+    StressTestValidationError,
+    list_portfolio_summary,
+    run_tariff_stress_simulation,
+)
 from llm_engine import (
     DEFAULT_MODEL_CHAIN,
     analyze_sku_with_llm,
@@ -714,4 +722,229 @@ def test_4agent_corridor_override_wins_over_json_default_while_preserving_line_d
     by_sku = {ln["sku_code"]: ln for ln in res_ad["lines"]}
     assert by_sku["AD-EBK-01"]["target_market"] == "EU-DE"
     assert by_sku["AD-SOL-02"]["target_market"] == "US"
+
+
+def test_stress_50sku_portfolio_structure_and_baseline_math() -> None:
+    assert len(PORTFOLIO_50_SKUS) == 50
+    meta = list_portfolio_summary()
+    assert meta["total_skus"] == 50
+    assert len(meta["presets"]) == 3
+    for vert in PORTFOLIO_CATEGORIES:
+        assert meta["categories"][vert] == 10
+    for spec in PORTFOLIO_50_SKUS:
+        assert spec.hs_code in HS_BY_CODE
+
+    base = run_tariff_stress_simulation(
+        us_section301_shock_pct=0.0,
+        eu_cbam_eur_per_ton=0.0,
+        nearshore_logistics_premium_pct=10.0,
+        target_margin_floor_pct=18.0,
+    )
+    assert base["summary"]["total_skus"] == 50
+    assert base["summary"]["ebitda_exposure_usd"] == 0.0
+    assert base["summary"]["shocked_cbam_levy_usd"] == 0.0
+    assert len(base["waterfall"]) == 6
+    assert len(base["category_breakdown"]) == 5
+    assert len(base["top_urgent_skus"]) == 12
+
+
+def test_stress_monotonicity_section301_cbam_and_nearshore_premium() -> None:
+    # 1. Section 301 shock monotonicity (0 -> 20 -> 40 -> 60%)
+    s_vals = [
+        run_tariff_stress_simulation(us_section301_shock_pct=p, eu_cbam_eur_per_ton=0.0, nearshore_logistics_premium_pct=10.0)
+        for p in (0.0, 20.0, 40.0, 60.0)
+    ]
+    exposures = [r["summary"]["ebitda_exposure_usd"] for r in s_vals]
+    duties = [r["summary"]["shocked_total_duty_usd"] for r in s_vals]
+    assert exposures[0] < exposures[1] < exposures[2] < exposures[3]
+    assert duties[0] < duties[1] < duties[2] < duties[3]
+
+    # 2. EU CBAM carbon levy monotonicity (0 -> 50 -> 120 EUR/t)
+    c_vals = [
+        run_tariff_stress_simulation(us_section301_shock_pct=0.0, eu_cbam_eur_per_ton=c, nearshore_logistics_premium_pct=10.0)
+        for c in (0.0, 50.0, 120.0)
+    ]
+    cbam_levies = [r["summary"]["shocked_cbam_levy_usd"] for r in c_vals]
+    assert cbam_levies[0] == 0.0
+    assert cbam_levies[0] < cbam_levies[1] < cbam_levies[2]
+
+    # 3. Nearshore logistics premium monotonicity (higher friction reduces rescue upside, always >= 0)
+    n_vals = [
+        run_tariff_stress_simulation(us_section301_shock_pct=35.0, eu_cbam_eur_per_ton=85.0, nearshore_logistics_premium_pct=n)
+        for n in (0.0, 15.0, 35.0)
+    ]
+    rescues = [r["summary"]["rescued_margin_usd"] for r in n_vals]
+    assert rescues[0] > rescues[1] > rescues[2] >= 0.0
+
+
+def test_stress_custom_bom_items_and_deterministic_sha256() -> None:
+    custom = [
+        {"sku_code": "CB-1", "product_name": "100W GaN USB-C Wall Charger", "unit_price_usd": 11.5, "quantity": 5000, "origin_country": "CN"},
+        {"sku_code": "CB-2", "product_name": "Performance Compression Yoga Leggings", "unit_price_usd": 9.8, "quantity": 6000, "origin_country": "CN"},
+    ]
+    r1 = run_tariff_stress_simulation(35.0, 80.0, 10.0, 20.0, custom_items=custom)
+    r2 = run_tariff_stress_simulation(35.0, 80.0, 10.0, 20.0, custom_items=custom)
+    r3 = run_tariff_stress_simulation(36.0, 80.0, 10.0, 20.0, custom_items=custom)
+    assert r1["source_mode"] == "active-4agent-bom"
+    assert r1["summary"]["total_skus"] == 2
+    assert len(r1["stress_fingerprint_sha256"]) == 64
+    assert r1["stress_fingerprint_sha256"] == r2["stress_fingerprint_sha256"]
+    assert r1["stress_fingerprint_sha256"] != r3["stress_fingerprint_sha256"]
+
+
+def test_stress_extreme_and_invalid_parameter_rejection() -> None:
+    for kwargs in (
+        {"us_section301_shock_pct": -5.0},
+        {"us_section301_shock_pct": 150.0},
+        {"eu_cbam_eur_per_ton": -1.0},
+        {"eu_cbam_eur_per_ton": 900.0},
+        {"nearshore_logistics_premium_pct": -2.0},
+        {"target_margin_floor_pct": 95.0},
+        {"us_section301_shock_pct": float("nan")},
+        {"us_section301_shock_pct": float("inf")},
+        {"us_section301_shock_pct": True},
+        {"custom_items": []},
+    ):
+        with pytest.raises(StressTestValidationError):
+            run_tariff_stress_simulation(**kwargs)  # type: ignore[arg-type]
+
+
+def test_stress_waterfall_conservation_and_non_negative_rescue() -> None:
+    res = run_tariff_stress_simulation(45.0, 100.0, 12.0, 20.0)
+    wf = {w["id"]: w["amount_usd"] for w in res["waterfall"]}
+    assert wf["baseline_ebitda"] + wf["sec301_shock"] + wf["eu_cbam_levy"] == pytest.approx(wf["shocked_ebitda"], abs=0.05)
+    assert wf["shocked_ebitda"] + wf["ai_reroute_rescue"] == pytest.approx(wf["post_rescue_ebitda"], abs=0.05)
+    assert all(s["rescued_margin_usd"] >= 0.0 for s in res["skus"])
+    assert res["summary"]["breached_after_reroute_count"] <= res["summary"]["breached_before_reroute_count"]
+
+
+def test_compliance_pdf_agent_pipeline_multipage_valid_and_sha256(tmp_path: pathlib.Path) -> None:
+    preset = SAMPLE_INVOICES_BY_ID["smart_hardware_12sku"]
+    pipe_res = run_multi_agent_bom_pipeline(content=preset.content, filename=preset.filename, doc_format="json")
+    pdf_bytes = generate_agent_pipeline_pdf(pipe_res)
+
+    assert pdf_bytes.startswith(b"%PDF-1.4\n")
+    assert pdf_bytes.endswith(b"%%EOF\n")
+    assert len(pdf_bytes) > 6000
+    assert pdf_bytes.count(b"/Type /Page\n") + pdf_bytes.count(b"/Type /Page ") >= 2
+    assert pipe_res["audit_fingerprint_sha256"].encode("ascii") in pdf_bytes
+    assert b"8518.22.0000" in pdf_bytes
+    assert b"xref\n" in pdf_bytes and b"startxref\n" in pdf_bytes
+
+    out_pdf = tmp_path / "agent_dossier.pdf"
+    out_pdf.write_bytes(pdf_bytes)
+    assert out_pdf.stat().st_size == len(pdf_bytes)
+
+
+def test_compliance_pdf_tariff_stress_multipage_valid_and_sha256() -> None:
+    stress_res = run_tariff_stress_simulation(35.0, 85.0, 10.0, 20.0)
+    pdf_bytes = generate_tariff_stress_pdf(stress_res)
+
+    assert pdf_bytes.startswith(b"%PDF-1.4\n")
+    assert pdf_bytes.endswith(b"%%EOF\n")
+    assert len(pdf_bytes) > 5000
+    assert pdf_bytes.count(b"/Type /Page ") >= 2
+    assert stress_res["stress_fingerprint_sha256"].encode("ascii") in pdf_bytes
+    assert b"CFO Portfolio" in pdf_bytes or b"CFO EBITDA Bridge Waterfall" in pdf_bytes
+
+
+def test_stress_and_pdf_http_endpoints_end_to_end(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LOOMPULSE_QUIET_LOGS", "1")
+    monkeypatch.setenv("LOOMPULSE_LLM_OFFLINE", "1")
+    ctx = LoomPulseAppContext(
+        db_path=tmp_path / "test_v5.db",
+        artifact_dir=tmp_path / "dossiers",
+        static_dir=tmp_path / "no_static",
+    )
+    server = create_server(host="127.0.0.1", port=0, context=ctx)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{port}"
+
+    try:
+        # 1. GET /api/stress/portfolio
+        with urllib.request.urlopen(f"{base}/api/stress/portfolio", timeout=5) as resp:
+            assert resp.status == 200
+            port_data = json.loads(resp.read().decode("utf-8"))
+            assert port_data["total_skus"] == 50
+
+        # 2. POST /api/stress/simulate (valid)
+        req_sim = urllib.request.Request(
+            f"{base}/api/stress/simulate",
+            data=json.dumps(
+                {
+                    "us_section301_shock_pct": 40.0,
+                    "eu_cbam_eur_per_ton": 90.0,
+                    "nearshore_logistics_premium_pct": 10.0,
+                    "target_margin_floor_pct": 20.0,
+                }
+            ).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req_sim, timeout=5) as resp:
+            assert resp.status == 200
+            sim_body = json.loads(resp.read().decode("utf-8"))
+            assert sim_body["summary"]["total_skus"] == 50
+            assert sim_body["summary"]["rescuedMarginUsd"] > 100000.0
+
+        # 3. POST /api/stress/simulate (negative shock -> HTTP 422, never 500)
+        req_bad_sim = urllib.request.Request(
+            f"{base}/api/stress/simulate",
+            data=json.dumps({"us_section301_shock_pct": -15.0}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as err_sim:
+            urllib.request.urlopen(req_bad_sim, timeout=5)
+        assert err_sim.value.code == 422
+
+        # 4. POST /api/compliance/export-pdf (agent_pipeline)
+        req_pdf_agent = urllib.request.Request(
+            f"{base}/api/compliance/export-pdf",
+            data=json.dumps({"report_type": "agent_pipeline", "sample_id": "antidumping_high_tariff"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req_pdf_agent, timeout=5) as resp:
+            assert resp.status == 200
+            assert "application/pdf" in resp.headers.get("Content-Type", "")
+            sha_hdr = resp.headers.get("X-Audit-SHA256", "")
+            raw_pdf = resp.read()
+            assert len(sha_hdr) == 64
+            assert raw_pdf.startswith(b"%PDF-1.4\n")
+            assert sha_hdr.encode("ascii") in raw_pdf
+
+        # 5. POST /api/compliance/export-pdf (tariff_stress)
+        req_pdf_stress = urllib.request.Request(
+            f"{base}/api/compliance/export-pdf",
+            data=json.dumps({"report_type": "tariff_stress", "stress_result": sim_body}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req_pdf_stress, timeout=5) as resp:
+            assert resp.status == 200
+            assert "application/pdf" in resp.headers.get("Content-Type", "")
+            sha_hdr2 = resp.headers.get("X-Audit-SHA256", "")
+            raw_pdf2 = resp.read()
+            assert sha_hdr2 == sim_body["stress_fingerprint_sha256"]
+            assert raw_pdf2.startswith(b"%PDF-1.4\n")
+            assert sha_hdr2.encode("ascii") in raw_pdf2
+
+        # 6. POST /api/compliance/export-pdf (invalid report_type -> HTTP 400)
+        req_bad_type = urllib.request.Request(
+            f"{base}/api/compliance/export-pdf",
+            data=json.dumps({"report_type": "unsupported_format"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as err_type:
+            urllib.request.urlopen(req_bad_type, timeout=5)
+        assert err_type.value.code == 400
+    finally:
+        server.shutdown()
+        server.server_close()
 

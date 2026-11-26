@@ -8,6 +8,7 @@ import type {
   MultiAgentPipelineResponse,
   SampleInvoicePreset,
   SavedSkuRecord,
+  TariffStressResponse,
 } from './types';
 
 const API_BASE = import.meta.env.VITE_API_BASE || '';
@@ -185,4 +186,103 @@ export function summarizePipelineSavings(result: MultiAgentPipelineResponse): {
     (ln) => ln.risk_level === 'CRITICAL' || ln.risk_level === 'HIGH' || ln.missing_fields.length > 0
   ).length;
   return { savingsUsd, dutyReductionPct, flaggedLineCount };
+}
+
+export async function runTariffStressTest(
+  payload: {
+    us_section301_shock_pct: number;
+    eu_cbam_eur_per_ton: number;
+    nearshore_logistics_premium_pct: number;
+    target_margin_floor_pct: number;
+    custom_items?: Array<Record<string, unknown>>;
+    portfolio_label?: string;
+  },
+  signal?: AbortSignal
+): Promise<TariffStressResponse> {
+  const res = await fetch(`${API_BASE}/api/stress/simulate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  if (!res.ok) {
+    let msg = `API ${res.status}`;
+    try {
+      const errBody = (await res.json()) as { error?: string; code?: string };
+      if (errBody.error) {
+        msg = errBody.code ? `${errBody.code}: ${errBody.error}` : errBody.error;
+      }
+    } catch {
+      const raw = await res.text();
+      if (raw) msg = `API ${res.status}: ${raw}`;
+    }
+    throw new Error(msg);
+  }
+  return (await res.json()) as TariffStressResponse;
+}
+
+export async function exportComplianceDossierPdf(payload: {
+  report_type: 'agent_pipeline' | 'tariff_stress';
+  pipeline_result?: MultiAgentPipelineResponse;
+  stress_result?: TariffStressResponse;
+}): Promise<{ blob: Blob; filename: string; sha256: string }> {
+  const res = await fetch(`${API_BASE}/api/compliance/export-pdf`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    let msg = `PDF export failed (${res.status})`;
+    try {
+      const errBody = (await res.json()) as { error?: string; code?: string };
+      if (errBody.error) {
+        msg = errBody.code ? `${errBody.code}: ${errBody.error}` : errBody.error;
+      }
+    } catch {
+      // ignore non-JSON fallback
+    }
+    throw new Error(msg);
+  }
+  const ctype = (res.headers.get('Content-Type') || '').toLowerCase();
+  if (!ctype.includes('application/pdf')) {
+    throw new Error(`Unexpected PDF Content-Type: ${ctype}`);
+  }
+  const blob = await res.blob();
+  const sha256 = res.headers.get('X-Audit-SHA256') || '';
+  const disp = res.headers.get('Content-Disposition') || '';
+  const fnMatch = disp.match(/filename="([^"]+)"/);
+  const filename =
+    fnMatch?.[1] ||
+    (payload.report_type === 'tariff_stress'
+      ? 'LoomPulse_Tariff_Stress_Dossier.pdf'
+      : 'LoomPulse_Compliance_Dossier.pdf');
+  return { blob, filename, sha256 };
+}
+
+export function formatCompactDollars(value: number): string {
+  const sign = value < 0 ? '-' : '';
+  const abs = Math.abs(value);
+  if (abs >= 1_000_000) {
+    return `${sign}$${(abs / 1_000_000).toFixed(2)}M`;
+  }
+  if (abs >= 10_000) {
+    return `${sign}$${(abs / 1_000).toFixed(1)}K`;
+  }
+  return `${sign}$${Math.round(abs).toLocaleString('en-US')}`;
+}
+
+export function computeStressRescueSummary(result: TariffStressResponse): {
+  rescuedUsd: number;
+  breachesEliminated: number;
+  residualExposureUsd: number;
+} {
+  const rescuedUsd = Number(result.summary.rescued_margin_usd.toFixed(2));
+  const breachesEliminated = Math.max(
+    0,
+    result.summary.breached_before_reroute_count - result.summary.breached_after_reroute_count
+  );
+  const residualExposureUsd = Number(
+    Math.max(0, result.summary.ebitda_exposure_usd - rescuedUsd).toFixed(2)
+  );
+  return { rescuedUsd, breachesEliminated, residualExposureUsd };
 }

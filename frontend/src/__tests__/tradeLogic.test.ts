@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  computeStressRescueSummary,
   detectInvoiceFormat,
+  formatCompactDollars,
   formatCurrency,
   formatSignedDollars,
   formatWholeDollars,
   summarizePipelineSavings,
 } from '../api';
-import type { MultiAgentPipelineResponse } from '../types';
+import type { MultiAgentPipelineResponse, TariffStressResponse } from '../types';
 
 async function readLocalText(relPath: string): Promise<string> {
   const modName = ['node', 'fs'].join(':');
@@ -186,12 +188,90 @@ describe('LoomPulse AI Swiss Trade Desk Unit Contracts', () => {
     expect(src).not.toMatch(/\bTODO\b|\bFIXME\b|NotImplementedError/);
   });
 
-  it('verifies App.tsx wires the 4-Agent Pipeline navigation tab alongside existing modules', async () => {
+  it('verifies App.tsx wires the 4-Agent Pipeline and Tariff Stress Lab navigation tabs alongside existing modules', async () => {
     const appSrc = await readLocalText('../App.tsx');
     expect(appSrc).toContain('AgentPipelineStudio');
+    expect(appSrc).toContain('TariffShockStudio');
     expect(appSrc).toContain('data-testid="nav-agents"');
+    expect(appSrc).toContain('data-testid="nav-stress"');
     expect(appSrc).toContain('data-testid="nav-tariff"');
     expect(appSrc).toContain('data-testid="nav-compliance"');
     expect(appSrc).toContain('data-testid="nav-azure"');
+  });
+
+  it('formats compact millions and thousands cleanly for CFO EBITDA waterfall labels', () => {
+    expect(formatCompactDollars(3_420_000)).toBe('$3.42M');
+    expect(formatCompactDollars(-1_250_000)).toBe('-$1.25M');
+    expect(formatCompactDollars(84_500)).toBe('$84.5K');
+    expect(formatCompactDollars(4_250)).toBe('$4,250');
+  });
+
+  it('computes stress rescue summary, eliminated margin breaches, and residual exposure accurately', () => {
+    const stressFixture = {
+      engine_version: 'v5.1-macro-stress',
+      executed_at_utc: '2026-11-26T00:00:00Z',
+      duration_ms: 4.2,
+      source_mode: 'flagship-50sku-portfolio',
+      portfolio_label: '50-SKU Portfolio',
+      stress_fingerprint_sha256: 'b'.repeat(64),
+      params: {
+        us_section301_shock_pct: 35,
+        eu_cbam_eur_per_ton: 85,
+        nearshore_logistics_premium_pct: 10,
+        target_margin_floor_pct: 20,
+      },
+      summary: {
+        total_skus: 50,
+        total_annual_units: 450000,
+        total_annual_revenue_usd: 38000000,
+        baseline_total_duty_usd: 2200000,
+        shocked_total_duty_usd: 4500000,
+        shocked_cbam_levy_usd: 280000,
+        shocked_total_duty_and_cbam_usd: 4780000,
+        rerouted_total_duty_and_cbam_usd: 620000,
+        tariff_shock_delta_usd: 2300000,
+        baseline_ebitda_usd: 9400000,
+        shocked_ebitda_usd: 6820000,
+        rerouted_ebitda_usd: 8920000,
+        ebitda_exposure_usd: 2580000,
+        rescued_margin_usd: 2100000,
+        rescuedMarginUsd: 2100000,
+        rescue_recovery_pct: 81.4,
+        baseline_avg_margin_pct: 24.7,
+        shocked_avg_margin_pct: 17.9,
+        rerouted_avg_margin_pct: 23.5,
+        breached_before_reroute_count: 28,
+        breached_after_reroute_count: 6,
+        skus_recommended_to_reroute: 44,
+      },
+      waterfall: [],
+      category_breakdown: [],
+      top_urgent_skus: [],
+      skus: [],
+    } satisfies TariffStressResponse;
+
+    const out = computeStressRescueSummary(stressFixture);
+    expect(out.rescuedUsd).toBe(2100000);
+    expect(out.breachesEliminated).toBe(22);
+    expect(out.residualExposureUsd).toBe(480000);
+  });
+
+  it('verifies TariffShockStudio exposes 4 macro sliders, SVG waterfall, and PDF export without forbidden colors', async () => {
+    const src = await readLocalText('../components/TariffShockStudio.tsx');
+    expect(src).toContain('shock-sec301');
+    expect(src).toContain('shock-cbam');
+    expect(src).toContain('shock-nearshore');
+    expect(src).toContain('shock-floor');
+    expect(src).toContain('stress-waterfall-svg');
+    expect(src).toContain('export-stress-pdf-btn');
+    expect(src).toContain('AbortController');
+    expect(src).not.toMatch(/\bTODO\b|\bFIXME\b|NotImplementedError|#2563eb|#3b82f6|#7c3aed/i);
+  });
+
+  it('verifies AgentPipelineStudio wires real Compliance Dossier PDF export alongside Audit JSON', async () => {
+    const src = await readLocalText('../components/AgentPipelineStudio.tsx');
+    expect(src).toContain('exportComplianceDossierPdf');
+    expect(src).toContain('export-agent-pdf-btn');
+    expect(src).toContain('agent-pdf-notice');
   });
 });

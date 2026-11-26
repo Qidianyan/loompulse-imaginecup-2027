@@ -4,15 +4,27 @@ import { AgentPipelineStudio } from './components/AgentPipelineStudio';
 import { AzureCloudConsole } from './components/AzureCloudConsole';
 import { BrandMark } from './components/BrandMark';
 import { ComplianceAuditor } from './components/ComplianceAuditor';
+import { TariffShockStudio } from './components/TariffShockStudio';
 import { TariffSimulator } from './components/TariffSimulator';
-import type { AzureStatusPayload, FullAuditResult, SavedSkuRecord } from './types';
+import type {
+  AzureStatusPayload,
+  FullAuditResult,
+  MultiAgentPipelineResponse,
+  SavedSkuRecord,
+} from './types';
 
-type WorkspaceView = 'tariff' | 'agents' | 'compliance' | 'azure';
+type WorkspaceView = 'tariff' | 'agents' | 'stress' | 'compliance' | 'azure';
 
 function resolveInitialView(): WorkspaceView {
   if (typeof window === 'undefined') return 'tariff';
   const param = new URLSearchParams(window.location.search).get('view');
-  if (param === 'agents' || param === 'compliance' || param === 'azure' || param === 'tariff') {
+  if (
+    param === 'agents' ||
+    param === 'stress' ||
+    param === 'compliance' ||
+    param === 'azure' ||
+    param === 'tariff'
+  ) {
     return param;
   }
   return 'tariff';
@@ -20,6 +32,7 @@ function resolveInitialView(): WorkspaceView {
 
 export default function App() {
   const [activeView, setActiveView] = useState<WorkspaceView>(resolveInitialView);
+  const [latestAgentBom, setLatestAgentBom] = useState<MultiAgentPipelineResponse | null>(null);
   const [skus, setSkus] = useState<SavedSkuRecord[]>([]);
   const [activeSkuId, setActiveSkuId] = useState<string>('');
   const [selectedMarket, setSelectedMarket] = useState<string>('US');
@@ -105,6 +118,15 @@ export default function App() {
             <button
               type="button"
               className="nav-btn"
+              aria-current={activeView === 'stress' ? 'page' : undefined}
+              onClick={() => setActiveView('stress')}
+              data-testid="nav-stress"
+            >
+              Tariff Stress Lab
+            </button>
+            <button
+              type="button"
+              className="nav-btn"
               aria-current={activeView === 'compliance' ? 'page' : undefined}
               onClick={() => setActiveView('compliance')}
               data-testid="nav-compliance"
@@ -158,7 +180,11 @@ export default function App() {
               />
             )}
 
-            {activeView === 'agents' && <AgentPipelineStudio />}
+            {activeView === 'agents' && (
+              <AgentPipelineStudio onPipelineCompleted={(res) => setLatestAgentBom(res)} />
+            )}
+
+            {activeView === 'stress' && <TariffShockStudio activeAgentBom={latestAgentBom} />}
 
             {activeView === 'compliance' && activeSku && (
               <ComplianceAuditor
