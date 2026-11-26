@@ -109,18 +109,22 @@ export async function fetchAgentSampleInvoices(): Promise<{ samples: SampleInvoi
   return requestJson('/api/agents/samples');
 }
 
-export async function runAgentBomPipeline(payload: {
-  content?: string;
-  sample_id?: string;
-  filename?: string;
-  format?: 'auto' | 'csv' | 'json' | 'text';
-  target_market?: string;
-  use_llm?: boolean;
-}): Promise<MultiAgentPipelineResponse> {
+export async function runAgentBomPipeline(
+  payload: {
+    content?: string;
+    sample_id?: string;
+    filename?: string;
+    format?: 'auto' | 'csv' | 'json' | 'text';
+    target_market?: string;
+    use_llm?: boolean;
+  },
+  signal?: AbortSignal
+): Promise<MultiAgentPipelineResponse> {
   const res = await fetch(`${API_BASE}/api/agents/ingest-bom`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
+    signal,
   });
   if (!res.ok) {
     let msg = `API ${res.status}`;

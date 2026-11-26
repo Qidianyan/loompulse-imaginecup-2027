@@ -61,6 +61,8 @@ export function AgentPipelineStudio() {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const relayTimersRef = useRef<number[]>([]);
+  const requestSeqRef = useRef<number>(0);
+  const abortCtrlRef = useRef<AbortController | null>(null);
 
   const clearRelayTimers = useCallback(() => {
     for (const id of relayTimersRef.current) {
@@ -77,6 +79,11 @@ export function AgentPipelineStudio() {
       market: string;
       format?: 'auto' | 'csv' | 'json' | 'text';
     }) => {
+      abortCtrlRef.current?.abort();
+      const ctrl = new AbortController();
+      abortCtrlRef.current = ctrl;
+      const reqId = ++requestSeqRef.current;
+
       clearRelayTimers();
       setRunning(true);
       setPipelineError('');
@@ -89,22 +96,31 @@ export function AgentPipelineStudio() {
       );
 
       try {
-        const resp = await runAgentBomPipeline({
-          content: opts.content,
-          sample_id: opts.sample_id,
-          filename: opts.fileName,
-          format: opts.format || 'auto',
-          target_market: opts.market,
-        });
+        const resp = await runAgentBomPipeline(
+          {
+            content: opts.content,
+            sample_id: opts.sample_id,
+            filename: opts.fileName,
+            format: opts.format || 'auto',
+            target_market: opts.market,
+          },
+          ctrl.signal
+        );
+        if (reqId !== requestSeqRef.current) return;
         setResult(resp);
         setActiveRelayStep(4);
         setSelectedLineNo(resp.lines[0]?.line_no ?? null);
       } catch (err) {
+        if (reqId !== requestSeqRef.current) return;
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        setResult(null);
         setPipelineError(err instanceof Error ? err.message : '4-Agent pipeline execution failed');
         setActiveRelayStep(0);
       } finally {
-        clearRelayTimers();
-        setRunning(false);
+        if (reqId === requestSeqRef.current) {
+          clearRelayTimers();
+          setRunning(false);
+        }
       }
     },
     [clearRelayTimers]
@@ -142,6 +158,7 @@ export function AgentPipelineStudio() {
     void initStudio();
     return () => {
       active = false;
+      abortCtrlRef.current?.abort();
       clearRelayTimers();
     };
   }, [clearRelayTimers, executePipeline]);
@@ -161,6 +178,18 @@ export function AgentPipelineStudio() {
 
   async function handleFileLoad(file: File) {
     setPipelineError('');
+    if (file.size === 0) {
+      setResult(null);
+      setPipelineError('EMPTY_INPUT: Selected file is empty (0 bytes).');
+      return;
+    }
+    if (file.size > 512 * 1024) {
+      setResult(null);
+      setPipelineError(
+        `PAYLOAD_TOO_LARGE: File exceeds 512 KB synchronous limit (${Math.ceil(file.size / 1024)} KB).`
+      );
+      return;
+    }
     try {
       const text = await file.text();
       setActiveSampleId('custom_upload');
@@ -174,7 +203,21 @@ export function AgentPipelineStudio() {
         format: guessedFmt,
       });
     } catch (err) {
+      setResult(null);
       setPipelineError(err instanceof Error ? err.message : 'Failed to read dropped file');
+    }
+  }
+
+  async function handleTargetMarketChange(nextMarket: string) {
+    setTargetMarket(nextMarket);
+    if (rawContent.trim()) {
+      const guessedFmt = detectInvoiceFormat(filename, rawContent);
+      await executePipeline({
+        content: rawContent,
+        fileName: filename || 'commercial_invoice.csv',
+        market: nextMarket,
+        format: guessedFmt,
+      });
     }
   }
 
@@ -350,7 +393,7 @@ export function AgentPipelineStudio() {
               id="pipeline-target-market"
               className="input-box mono"
               value={targetMarket}
-              onChange={(e) => setTargetMarket(e.target.value)}
+              onChange={(e) => void handleTargetMarketChange(e.target.value)}
               data-testid="pipeline-market-select"
             >
               {TARGET_MARKETS.map((mkt) => (
