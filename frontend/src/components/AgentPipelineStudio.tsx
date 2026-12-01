@@ -24,26 +24,26 @@ const AGENT_SHELLS = [
   {
     step: 1,
     agent_id: 'agent-1-doc-parser',
-    name: 'Document Intelligence Parser',
-    azure_service: 'Azure AI Document Intelligence',
+    name: 'Structured BOM & Invoice Parser',
+    azure_service: 'Local Deterministic Mode (Azure-Ready · Target: Container Apps + Blob Storage)',
   },
   {
     step: 2,
     agent_id: 'agent-2-hs-classifier',
     name: 'WCO GRI 1 to 6 HS Classifier',
-    azure_service: 'Azure AI Foundry / OpenAI + AI Search',
+    azure_service: 'Local Deterministic Mode (Azure-Ready · Target: Azure AI Foundry + AI Search)',
   },
   {
     step: 3,
     agent_id: 'agent-3-fta-optimizer',
     name: '8-Country FTA & Tariff Optimizer',
-    azure_service: 'Azure Container Apps Tariff Engine',
+    azure_service: 'Local Deterministic Mode (Azure-Ready · Target: Azure Container Apps)',
   },
   {
     step: 4,
     agent_id: 'agent-4-audit-verifier',
     name: 'Customs Audit & Compliance Verifier',
-    azure_service: 'Azure Key Vault HSM + Cosmos DB',
+    azure_service: 'Local Deterministic Mode (Azure-Ready · Target: Azure Key Vault + Cosmos DB)',
   },
 ] as const;
 
@@ -53,6 +53,7 @@ export function AgentPipelineStudio({ onPipelineCompleted }: AgentPipelineStudio
   const [filename, setFilename] = useState<string>('shenzhen_smart_hardware_12sku_packing.json');
   const [rawContent, setRawContent] = useState<string>('');
   const [targetMarket, setTargetMarket] = useState<string>('US');
+  const [useLlm, setUseLlm] = useState<boolean>(false);
   const [showRawEditor, setShowRawEditor] = useState<boolean>(false);
   const [isDragging, setIsDragging] = useState<boolean>(false);
 
@@ -87,6 +88,7 @@ export function AgentPipelineStudio({ onPipelineCompleted }: AgentPipelineStudio
       fileName: string;
       market: string;
       format?: 'auto' | 'csv' | 'json' | 'text';
+      enableLlm?: boolean;
     }) => {
       abortCtrlRef.current?.abort();
       const ctrl = new AbortController();
@@ -113,6 +115,7 @@ export function AgentPipelineStudio({ onPipelineCompleted }: AgentPipelineStudio
             filename: opts.fileName,
             format: opts.format || 'auto',
             target_market: opts.market,
+            use_llm: opts.enableLlm ?? false,
           },
           ctrl.signal
         );
@@ -184,6 +187,7 @@ export function AgentPipelineStudio({ onPipelineCompleted }: AgentPipelineStudio
       fileName: preset.filename,
       market: preset.target_market,
       format: preset.format,
+      enableLlm: useLlm,
     });
   }
 
@@ -212,6 +216,7 @@ export function AgentPipelineStudio({ onPipelineCompleted }: AgentPipelineStudio
         fileName: file.name,
         market: targetMarket,
         format: guessedFmt,
+        enableLlm: useLlm,
       });
     } catch (err) {
       setResult(null);
@@ -228,6 +233,7 @@ export function AgentPipelineStudio({ onPipelineCompleted }: AgentPipelineStudio
         fileName: filename || 'commercial_invoice.csv',
         market: nextMarket,
         format: guessedFmt,
+        enableLlm: useLlm,
       });
     }
   }
@@ -256,6 +262,7 @@ export function AgentPipelineStudio({ onPipelineCompleted }: AgentPipelineStudio
       fileName: filename || 'commercial_invoice.csv',
       market: targetMarket,
       format: guessedFmt,
+      enableLlm: useLlm,
     });
   }
 
@@ -326,6 +333,28 @@ export function AgentPipelineStudio({ onPipelineCompleted }: AgentPipelineStudio
             </p>
           </div>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <label
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                fontSize: 12.5,
+                fontWeight: 600,
+                padding: '6px 10px',
+                border: '1px solid var(--border)',
+                borderRadius: 'var(--radius-sm)',
+                background: 'var(--surface)',
+                cursor: 'pointer',
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={useLlm}
+                onChange={(e) => setUseLlm(e.target.checked)}
+                data-testid="toggle-use-llm"
+              />
+              <span>Live LLM Reasoning</span>
+            </label>
             <button
               type="button"
               className="btn-secondary"
@@ -491,6 +520,9 @@ export function AgentPipelineStudio({ onPipelineCompleted }: AgentPipelineStudio
           </div>
           {result && (
             <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <span className="badge badge-neutral mono" data-testid="pipeline-runtime-mode">
+                {result.runtime_mode || 'Local Deterministic Mode (Azure-Ready)'}
+              </span>
               <span className="badge badge-pass mono" data-testid="pipeline-total-latency">
                 Total {result.total_duration_ms.toFixed(1)} ms
               </span>
@@ -565,8 +597,8 @@ export function AgentPipelineStudio({ onPipelineCompleted }: AgentPipelineStudio
                     {statusLabel}
                   </span>
                 </div>
-                <div className="agent-node-name">{shell.name}</div>
-                <div className="agent-node-service">{shell.azure_service}</div>
+                <div className="agent-node-name">{liveStage ? liveStage.name : shell.name}</div>
+                <div className="agent-node-service">{liveStage ? liveStage.azure_service : shell.azure_service}</div>
                 <div className="agent-node-summary">
                   {liveStage
                     ? liveStage.summary
@@ -607,6 +639,22 @@ export function AgentPipelineStudio({ onPipelineCompleted }: AgentPipelineStudio
                 </span>
               ))}
             </div>
+          </div>
+        )}
+
+        {result?.llm_lead_memo && (
+          <div className="llm-panel" style={{ marginTop: 12 }} data-testid="pipeline-llm-memo">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 6 }}>
+              <strong style={{ fontSize: 13 }}>
+                Lead SKU AI Reasoning ({result.llm_lead_memo.gri_rule || 'WCO GRI 1 & 3(b)'})
+              </strong>
+              <span className="badge badge-neutral mono">
+                {result.llm_lead_memo.provider} · {result.llm_lead_memo.model || 'deterministic'}
+              </span>
+            </div>
+            <p style={{ margin: 0, fontSize: 12.5, color: 'var(--ink-secondary)' }}>
+              {result.llm_lead_memo.rationale}
+            </p>
           </div>
         )}
       </section>
@@ -855,6 +903,11 @@ export function AgentPipelineStudio({ onPipelineCompleted }: AgentPipelineStudio
                     <div className="inspector-val" style={{ color: 'var(--sage-text)', fontWeight: 600 }}>
                       {selectedLine.fta_program}
                     </div>
+                    {selectedLine.origin_rule_citation && (
+                      <div style={{ fontSize: 11.5, color: 'var(--ink-secondary)', marginTop: 3 }}>
+                        {selectedLine.origin_rule_citation}
+                      </div>
+                    )}
                   </div>
                 </div>
                 {selectedLine.risk_findings.length > 0 && (

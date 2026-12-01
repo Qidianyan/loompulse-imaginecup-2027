@@ -203,7 +203,7 @@ export interface AzureServiceStatus {
   projected_monthly_usd: number;
   imagine_cup_threshold_usd: number;
   meets_one_dollar_gate: boolean;
-  mode: 'azure-live' | 'local-verified';
+  mode: 'azure-live' | 'Local Deterministic Mode (Azure-Ready)' | string;
   configured_env_vars: string[];
   required_env_vars: string[];
   health: string;
@@ -297,6 +297,9 @@ export interface AgentPipelineLineResult {
   savings_usd: number;
   recommended_origin: string;
   fta_program: string;
+  rvc_required_pct?: number;
+  rvc_qualified?: boolean;
+  origin_rule_citation?: string;
   lowest_duty_corridor: string;
   risk_level: 'CRITICAL' | 'HIGH' | 'WATCH' | 'CLEAR';
   risk_findings: AgentRiskFinding[];
@@ -314,6 +317,7 @@ export interface CorridorManifestSummary {
 
 export interface MultiAgentPipelineResponse {
   pipeline_version: string;
+  runtime_mode?: string;
   executed_at_utc: string;
   filename: string;
   detected_format: 'csv' | 'json' | 'text';

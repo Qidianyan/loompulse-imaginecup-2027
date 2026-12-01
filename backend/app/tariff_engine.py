@@ -32,17 +32,115 @@ class LandedCostInput:
     freight_multiplier: float = 1.0  # e.g. 1.25 = +25% freight spike
     marketing_cac_usd: float = 0.0
     annual_units: int = 5000
+    regional_value_content_pct: float | None = None
+    substantial_transformation_verified: bool = True
 
 
-def _origin_additional_multiplier(origin_country: str, market_code: str) -> float:
+# Statutory FTA Regional Value Content (RVC) & Substantial Transformation rules.
+# Moving final assembly alone does NOT confer preferential FTA duty rates unless both
+# tariff-shift / substantial transformation AND minimum RVC % thresholds are satisfied.
+FTA_RVC_RULES: dict[tuple[str, str], dict[str, Any]] = {
+    ("MX", "US"): {
+        "fta_program": "USMCA",
+        "mfn_multiplier": 0.0,
+        "min_rvc_pct": 62.5,
+        "rule_citation": "USMCA Ch. 4 Tariff Shift + >=62.5% Regional Value Content (Net Cost)",
+    },
+    ("VN", "EU-DE"): {
+        "fta_program": "EVFTA",
+        "mfn_multiplier": 0.35,
+        "min_rvc_pct": 50.0,
+        "rule_citation": "EVFTA Protocol 1 Double Transformation + >=50.0% Regional Value Content",
+    },
+    ("VN", "UK"): {
+        "fta_program": "UKVFTA",
+        "mfn_multiplier": 0.35,
+        "min_rvc_pct": 50.0,
+        "rule_citation": "UKVFTA Origin Protocol >=50.0% Regional Value Content",
+    },
+    ("VN", "JP"): {
+        "fta_program": "CPTPP / RCEP",
+        "mfn_multiplier": 0.25,
+        "min_rvc_pct": 40.0,
+        "rule_citation": "CPTPP / RCEP >=40.0% Regional Value Content + CTH",
+    },
+    ("VN", "AU"): {
+        "fta_program": "CPTPP / RCEP",
+        "mfn_multiplier": 0.25,
+        "min_rvc_pct": 40.0,
+        "rule_citation": "CPTPP / RCEP >=40.0% Regional Value Content + CTH",
+    },
+}
+
+
+def evaluate_fta_rvc_eligibility(
+    origin_country: str,
+    market_code: str,
+    regional_value_content_pct: float | None = None,
+    substantial_transformation_verified: bool = True,
+) -> dict[str, Any]:
+    """Evaluate statutory FTA Regional Value Content (RVC) & substantial-transformation eligibility."""
+    origin = origin_country.upper().strip()
+    rule = FTA_RVC_RULES.get((origin, market_code))
+    if rule is None:
+        return {
+            "fta_program": "MFN",
+            "rvc_required_pct": 0.0,
+            "rvc_actual_pct": round(regional_value_content_pct, 1) if regional_value_content_pct is not None else None,
+            "substantial_transformation_verified": bool(substantial_transformation_verified),
+            "rvc_qualified": True if substantial_transformation_verified else False,
+            "mfn_multiplier": 1.0,
+            "origin_rule_citation": (
+                "Non-preferential MFN / statutory country-of-origin determination"
+                if substantial_transformation_verified
+                else "Transshipment risk: unverified substantial transformation reverts to CN/MFN exposure"
+            ),
+        }
+
+    min_rvc = float(rule["min_rvc_pct"])
+    rvc_ok = regional_value_content_pct is None or float(regional_value_content_pct) >= min_rvc
+    qualified = bool(substantial_transformation_verified and rvc_ok)
+    if qualified:
+        status_note = (
+            f"{rule['rule_citation']} "
+            f"(Verified RVC {regional_value_content_pct:.1f}% >= {min_rvc:.1f}%)"
+            if regional_value_content_pct is not None
+            else f"{rule['rule_citation']} (Target qualified sourcing >= {min_rvc:.1f}% RVC)"
+        )
+    elif not substantial_transformation_verified:
+        status_note = f"{rule['fta_program']} DENIED: unverified substantial transformation (simple assembly/transshipment)"
+    else:
+        status_note = (
+            f"{rule['fta_program']} RVC SHORTFALL: {regional_value_content_pct:.1f}% < {min_rvc:.1f}% required — MFN applies"
+        )
+
+    return {
+        "fta_program": rule["fta_program"],
+        "rvc_required_pct": min_rvc,
+        "rvc_actual_pct": round(float(regional_value_content_pct), 1) if regional_value_content_pct is not None else None,
+        "substantial_transformation_verified": bool(substantial_transformation_verified),
+        "rvc_qualified": qualified,
+        "mfn_multiplier": float(rule["mfn_multiplier"]) if qualified else 1.0,
+        "origin_rule_citation": status_note,
+    }
+
+
+def _origin_additional_multiplier(
+    origin_country: str,
+    market_code: str,
+    substantial_transformation_verified: bool = True,
+) -> float:
     """Apply country-of-origin additional tariff rules accurately.
 
     - China (CN): Full Section 301 / IEEPA / EU AD schedules apply.
     - Vietnam (VN), Mexico (MX), India (IN), Malaysia (MY), Thailand (TH):
-      Exempt from China-specific Section 301 / EU CN-AD surcharges; MX gets USMCA 0% into US.
+      Exempt from China-specific Section 301 / EU CN-AD surcharges ONLY when substantial
+      transformation is verified (anti-circumvention / transshipment guardrail).
     """
     origin = origin_country.upper().strip()
     if origin == "CN":
+        return 1.0
+    if not substantial_transformation_verified:
         return 1.0
     if origin == "MX" and market_code == "US":
         return 0.0
@@ -51,17 +149,20 @@ def _origin_additional_multiplier(origin_country: str, market_code: str) -> floa
     return 0.5
 
 
-def _origin_mfn_multiplier(origin_country: str, market_code: str) -> float:
-    origin = origin_country.upper().strip()
-    if origin == "MX" and market_code == "US":
-        return 0.0  # USMCA preferential duty-free
-    if origin == "VN" and market_code == "EU-DE":
-        return 0.35  # EVFTA phased tariff preference
-    if origin == "VN" and market_code == "UK":
-        return 0.35  # UKVFTA phased preference
-    if origin == "VN" and market_code in {"JP", "AU"}:
-        return 0.25  # CPTPP / RCEP tariff preference
-    return 1.0
+def _origin_mfn_multiplier(
+    origin_country: str,
+    market_code: str,
+    regional_value_content_pct: float | None = None,
+    substantial_transformation_verified: bool = True,
+) -> float:
+    return float(
+        evaluate_fta_rvc_eligibility(
+            origin_country=origin_country,
+            market_code=market_code,
+            regional_value_content_pct=regional_value_content_pct,
+            substantial_transformation_verified=substantial_transformation_verified,
+        )["mfn_multiplier"]
+    )
 
 
 def calculate_market_economics(
@@ -88,9 +189,17 @@ def calculate_market_economics(
     insurance_usd = round((spec.fob_usd + freight_usd) * 0.0065, 2)
     cif_usd = round(spec.fob_usd + freight_usd + insurance_usd, 2)
 
-    mfn_base = hs_record.mfn_rates[market_code] * _origin_mfn_multiplier(spec.origin_country, market_code)
+    rvc_eval = evaluate_fta_rvc_eligibility(
+        origin_country=spec.origin_country,
+        market_code=market_code,
+        regional_value_content_pct=spec.regional_value_content_pct,
+        substantial_transformation_verified=spec.substantial_transformation_verified,
+    )
+    mfn_base = hs_record.mfn_rates[market_code] * rvc_eval["mfn_multiplier"]
     addl_base = hs_record.additional_rates[market_code] * _origin_additional_multiplier(
-        spec.origin_country, market_code
+        spec.origin_country,
+        market_code,
+        substantial_transformation_verified=spec.substantial_transformation_verified,
     )
     shock_decimal = spec.tariff_shock_pct / 100.0
     effective_duty_rate = max(0.0, mfn_base + addl_base + shock_decimal)
@@ -183,6 +292,12 @@ def calculate_market_economics(
         "margin_grade": margin_grade,
         "annual_profit_usd": annual_profit_usd,
         "annual_duty_bill_usd": annual_duty_bill_usd,
+        "fta_program": rvc_eval["fta_program"],
+        "rvc_required_pct": rvc_eval["rvc_required_pct"],
+        "rvc_actual_pct": rvc_eval["rvc_actual_pct"],
+        "rvc_qualified": rvc_eval["rvc_qualified"],
+        "substantial_transformation_verified": rvc_eval["substantial_transformation_verified"],
+        "origin_rule_citation": rvc_eval["origin_rule_citation"],
     }
 
 
@@ -212,6 +327,8 @@ def simulate_all_markets(spec: LandedCostInput) -> dict[str, Any]:
         freight_multiplier=spec.freight_multiplier,
         marketing_cac_usd=spec.marketing_cac_usd,
         annual_units=spec.annual_units,
+        regional_value_content_pct=spec.regional_value_content_pct,
+        substantial_transformation_verified=spec.substantial_transformation_verified,
     )
     us_current = next(r for r in rows if r["market_code"] == "US")
     us_alt = calculate_market_economics(alt_spec, hs_record, "US")
@@ -229,6 +346,8 @@ def simulate_all_markets(spec: LandedCostInput) -> dict[str, Any]:
         "origin_country": spec.origin_country.upper(),
         "shipping_mode": spec.shipping_mode,
         "annual_units": spec.annual_units,
+        "regional_value_content_pct": spec.regional_value_content_pct,
+        "substantial_transformation_verified": spec.substantial_transformation_verified,
         "markets": rows,
         "summary": {
             "best_market": best_market["market_code"],
@@ -246,6 +365,9 @@ def simulate_all_markets(spec: LandedCostInput) -> dict[str, Any]:
                 "us_current_margin_pct": us_current["net_margin_pct"],
                 "us_alt_margin_pct": us_alt["net_margin_pct"],
                 "annual_us_profit_delta_usd": annual_origin_delta,
+                "rvc_required_pct": us_alt["rvc_required_pct"],
+                "rvc_qualified": us_alt["rvc_qualified"],
+                "origin_rule_citation": us_alt["origin_rule_citation"],
             },
         },
     }

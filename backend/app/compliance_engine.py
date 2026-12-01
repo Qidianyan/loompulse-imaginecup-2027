@@ -14,6 +14,14 @@ from typing import Any
 
 from .hs_knowledge import HS_BY_CODE, HS_CATALOG, HSRecord, MARKET_ORDER, MARKETS
 from .tariff_engine import LandedCostInput, simulate_all_markets
+from .validation import (
+    InputValidationError,
+    parse_bool_field,
+    parse_finite_float,
+    parse_positive_int,
+    parse_str_field,
+    parse_str_list,
+)
 
 
 ATTRIBUTE_KEYWORDS: dict[str, tuple[str, ...]] = {
@@ -581,14 +589,91 @@ def audit_market_compliance(
 
 def run_full_sku_audit(payload: dict[str, Any]) -> dict[str, Any]:
     """Execute complete end-to-end HS classification + 8-market landed-cost simulation + compliance audit."""
-    sku_code = str(payload.get("sku_code") or "LP-SKU-001").strip()
-    product_name = str(payload.get("product_name") or "").strip()
-    if not product_name:
-        raise ValueError("product_name is required")
+    if not isinstance(payload, dict):
+        raise InputValidationError("Request body must be a JSON object.", status_code=400, code="INVALID_BODY")
 
-    description = str(payload.get("description") or "").strip()
-    materials = str(payload.get("materials") or "").strip()
-    preferred_hs = str(payload.get("hs_code") or "").strip()
+    sku_code = parse_str_field(payload, "sku_code", default="LP-SKU-001", max_len=120) or "LP-SKU-001"
+    product_name = parse_str_field(payload, "product_name", required=True, max_len=300)
+    description = parse_str_field(payload, "description", default="", max_len=2000)
+    materials = parse_str_field(payload, "materials", default="", max_len=1000)
+    preferred_hs = parse_str_field(payload, "hs_code", default="", max_len=40)
+
+    shipping_mode = (parse_str_field(payload, "shipping_mode", default="ocean", max_len=32) or "ocean").lower()
+    if shipping_mode not in {"ocean", "air", "express"}:
+        raise InputValidationError(
+            f"Field 'shipping_mode' must be 'ocean', 'air', or 'express' (got {shipping_mode!r}).",
+            status_code=422,
+            code="INVALID_SHIPPING_MODE",
+        )
+    origin_country = (parse_str_field(payload, "origin_country", default="CN", max_len=16) or "CN").upper()
+    if not origin_country.isalpha() or len(origin_country) > 8:
+        raise InputValidationError(
+            f"Field 'origin_country' must be a valid country code (got {origin_country!r}).",
+            status_code=422,
+            code="INVALID_ORIGIN",
+        )
+
+    fob_usd = (
+        parse_finite_float(payload["fob_usd"], "fob_usd", strictly_positive=True, max_value=1_000_000.0)
+        if "fob_usd" in payload
+        else 18.0
+    )
+    retail_price_usd = (
+        parse_finite_float(payload["retail_price_usd"], "retail_price_usd", strictly_positive=True, max_value=10_000_000.0)
+        if "retail_price_usd" in payload
+        else 79.0
+    )
+    weight_kg = (
+        parse_finite_float(payload["weight_kg"], "weight_kg", strictly_positive=True, max_value=50_000.0)
+        if "weight_kg" in payload
+        else 0.65
+    )
+    volume_cbm = (
+        parse_finite_float(payload["volume_cbm"], "volume_cbm", min_value=0.0, max_value=5_000.0)
+        if "volume_cbm" in payload
+        else 0.006
+    )
+    tariff_shock_pct = (
+        parse_finite_float(payload["tariff_shock_pct"], "tariff_shock_pct", min_value=0.0, max_value=200.0)
+        if "tariff_shock_pct" in payload
+        else 0.0
+    )
+    freight_multiplier = (
+        parse_finite_float(payload["freight_multiplier"], "freight_multiplier", min_value=0.1, max_value=20.0)
+        if "freight_multiplier" in payload
+        else 1.0
+    )
+    marketing_cac_usd = (
+        parse_finite_float(payload["marketing_cac_usd"], "marketing_cac_usd", min_value=0.0, max_value=1_000_000.0)
+        if "marketing_cac_usd" in payload
+        else 8.5
+    )
+    annual_units = (
+        parse_positive_int(payload["annual_units"], "annual_units", min_value=1, max_value=100_000_000)
+        if "annual_units" in payload
+        else 6000
+    )
+    rvc_pct = (
+        parse_finite_float(payload["regional_value_content_pct"], "regional_value_content_pct", min_value=0.0, max_value=100.0)
+        if ("regional_value_content_pct" in payload and payload["regional_value_content_pct"] is not None)
+        else None
+    )
+    substantial_transformation = parse_bool_field(payload, "substantial_transformation_verified", default=True)
+
+    certs_list = parse_str_list(payload, "certifications_held", default_list=[], allow_empty=True)
+    langs_list = parse_str_list(payload, "label_languages_ready", default_list=["English"], allow_empty=True)
+    certifications_held = set(certs_list)
+    label_languages_ready = set(langs_list) or {"English"}
+    has_rp = parse_bool_field(payload, "has_local_responsible_person", default=False)
+
+    target_markets = parse_str_list(payload, "target_markets", default_list=list(MARKET_ORDER), allow_empty=False)
+    valid_targets = [m for m in target_markets if m in MARKETS]
+    if not valid_targets:
+        raise InputValidationError(
+            f"Field 'target_markets' must include at least one valid corridor in {list(MARKET_ORDER)}.",
+            status_code=422,
+            code="INVALID_TARGET_MARKETS",
+        )
 
     classification = classify_hs_code(
         product_name=product_name,
@@ -604,35 +689,21 @@ def run_full_sku_audit(payload: dict[str, Any]) -> dict[str, Any]:
         sku_code=sku_code,
         product_name=product_name,
         hs_code=hs_code,
-        fob_usd=float(payload.get("fob_usd", 18.0)),
-        retail_price_usd=float(payload.get("retail_price_usd", 79.0)),
-        weight_kg=float(payload.get("weight_kg", 0.65)),
-        volume_cbm=float(payload.get("volume_cbm", 0.006)),
-        shipping_mode=str(payload.get("shipping_mode", "ocean")),
-        origin_country=str(payload.get("origin_country", "CN")).upper(),
-        tariff_shock_pct=float(payload.get("tariff_shock_pct", 0.0)),
-        freight_multiplier=float(payload.get("freight_multiplier", 1.0)),
-        marketing_cac_usd=float(payload.get("marketing_cac_usd", 8.5)),
-        annual_units=int(payload.get("annual_units", 6000)),
+        fob_usd=fob_usd,
+        retail_price_usd=retail_price_usd,
+        weight_kg=weight_kg,
+        volume_cbm=volume_cbm,
+        shipping_mode=shipping_mode,
+        origin_country=origin_country,
+        tariff_shock_pct=tariff_shock_pct,
+        freight_multiplier=freight_multiplier,
+        marketing_cac_usd=marketing_cac_usd,
+        annual_units=annual_units,
+        regional_value_content_pct=rvc_pct,
+        substantial_transformation_verified=substantial_transformation,
     )
 
     economics = simulate_all_markets(spec)
-
-    raw_certs = payload.get("certifications_held") or []
-    if isinstance(raw_certs, str):
-        certifications_held = {c.strip() for c in raw_certs.split(",") if c.strip()}
-    else:
-        certifications_held = {str(c).strip() for c in raw_certs if str(c).strip()}
-
-    raw_langs = payload.get("label_languages_ready") or ["English"]
-    if isinstance(raw_langs, str):
-        label_languages_ready = {lg.strip() for lg in raw_langs.split(",") if lg.strip()}
-    else:
-        label_languages_ready = {str(lg).strip() for lg in raw_langs if str(lg).strip()}
-
-    has_rp = bool(payload.get("has_local_responsible_person", False))
-    target_markets = payload.get("target_markets") or list(MARKET_ORDER)
-    valid_targets = [m for m in target_markets if m in MARKETS] or list(MARKET_ORDER)
 
     compliance_markets = [
         audit_market_compliance(

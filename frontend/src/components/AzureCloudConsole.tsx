@@ -49,6 +49,24 @@ export function AzureCloudConsole({ status, onRefresh, refreshing }: AzureCloudC
         </div>
       </section>
 
+      {/* Honest Local Deterministic vs Live Azure Runtime Banner */}
+      {status.live_cloud_connected === 0 && (
+        <div
+          className="card-surface"
+          style={{
+            padding: '12px 16px',
+            border: '1px solid var(--border-strong)',
+            borderRadius: 'var(--radius-md)',
+            fontSize: 13,
+            color: 'var(--ink-secondary)',
+          }}
+          data-testid="azure-honest-mode-banner"
+        >
+          <strong style={{ color: 'var(--ink)' }}>Local Deterministic Mode (Azure-Ready):</strong>{' '}
+          Azure cloud credentials are not bound in this local environment. All tariff math, SHA-256 seals, and compliance PDF exports run deterministically on local Python + SQLite while <code className="mono">infra/main.bicep</code> targets all 10 Azure services.
+        </div>
+      )}
+
       {/* Pure-White Swiss Blueprint SVG Architecture Diagram */}
       <section className="card">
         <div className="card-header">

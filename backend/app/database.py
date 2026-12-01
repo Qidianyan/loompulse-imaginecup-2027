@@ -12,14 +12,17 @@ Thread-safe SQLite connection helper with automatic schema bootstrap and
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import json
 import pathlib
 import sqlite3
 import threading
 import uuid
+from collections.abc import Iterator
 from typing import Any
 
+from .azure_adapters import HONEST_LOCAL_MODE
 from .compliance_engine import run_full_sku_audit
 
 
@@ -143,10 +146,18 @@ class LoomPulseDatabase:
         self._init_schema()
         self._seed_if_empty()
 
-    def _connect(self) -> sqlite3.Connection:
+    @contextlib.contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(str(self.db_path), timeout=15)
         conn.row_factory = sqlite3.Row
-        return conn
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
     def _init_schema(self) -> None:
         with self._lock, self._connect() as conn:
@@ -209,7 +220,7 @@ class LoomPulseDatabase:
                 operation="bootstrap.seed_sku_audit",
                 duration_ms=14.2,
                 status_code=200,
-                azure_service="Azure Cosmos DB",
+                azure_service=f"{HONEST_LOCAL_MODE} · Target: Azure Cosmos DB",
                 metadata={"sku_code": seed["sku_code"], "hs_code": seed["hs_code"]},
             )
 

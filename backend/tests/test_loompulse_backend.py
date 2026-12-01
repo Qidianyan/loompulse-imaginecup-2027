@@ -412,21 +412,44 @@ def test_bicep_iac_10_services_and_secret_hygiene() -> None:
         "Microsoft.OperationalInsights/workspaces",
         "Microsoft.Insights/components",
         "Microsoft.KeyVault/vaults",
+        "Microsoft.KeyVault/vaults/secrets",
         "Microsoft.Storage/storageAccounts",
         "Microsoft.CognitiveServices/accounts",
         "Microsoft.Search/searchServices",
         "Microsoft.DocumentDB/databaseAccounts",
         "Microsoft.ServiceBus/namespaces",
+        "Microsoft.ServiceBus/namespaces/AuthorizationRules",
         "Microsoft.App/containerApps",
         "Microsoft.Web/staticSites",
+        "Microsoft.Web/staticSites/linkedBackends",
+        "Microsoft.Web/staticSites/config",
         "Microsoft.ApiManagement/service",
+        "Microsoft.ApiManagement/service/subscriptions",
         "Microsoft.Authorization/roleAssignments",
     )
     for provider in expected_providers:
         assert provider in bicep_text, f"Missing Azure resource provider in main.bicep: {provider}"
 
-    # Verify Dockerfile packages both app/ and llm_engine.py so Container Apps boots cleanly
+    for env_key in (
+        "AZURE_STORAGE_SAS_TOKEN",
+        "AZURE_SERVICEBUS_SAS_KEY",
+        "AZURE_SWA_HOSTNAME",
+        "AZURE_APIM_GATEWAY_URL",
+        "AZURE_APIM_SUBSCRIPTION_KEY",
+        "CONTAINER_APP_NAME",
+        "CONTAINER_APP_REVISION",
+        "VITE_API_BASE",
+        "AZURE_KEYVAULT_URI",
+    ):
+        assert env_key in bicep_text, f"Missing env var or linking setting in main.bicep: {env_key}"
+
+    # Verify Container App uses Key Vault secret references rather than raw listKeys() secrets directly
+    assert "keyVaultUrl:" in bicep_text
+
+    # Verify Dockerfile installs requirements.txt and packages app/ + llm_engine.py
     dockerfile_text = (BACKEND_ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert "COPY requirements.txt /app/requirements.txt" in dockerfile_text
+    assert "pip install" in dockerfile_text and "-r /app/requirements.txt" in dockerfile_text
     assert "COPY app/ /app/app/" in dockerfile_text
     assert "COPY llm_engine.py /app/llm_engine.py" in dockerfile_text
 
@@ -434,6 +457,9 @@ def test_bicep_iac_10_services_and_secret_hygiene() -> None:
     assert params_data["parameters"]["location"]["value"] == "eastus2"
     assert params_data["parameters"]["projectPrefix"]["value"] == "loompulse"
 
+    deploy_text = deploy_sh.read_text(encoding="utf-8")
+    assert "--seed-search" in deploy_text
+    assert "staticwebapp" in deploy_text
     proc = subprocess.run(["bash", "-n", str(deploy_sh)], check=False, capture_output=True, text=True)
     assert proc.returncode == 0, f"deploy_azure_10_services.sh syntax error: {proc.stderr}"
 
@@ -655,6 +681,7 @@ def test_4agent_http_endpoints_ingest_bom_and_error_status_codes(
         with pytest.raises(urllib.error.HTTPError) as err_400:
             urllib.request.urlopen(req_empty, timeout=5)
         assert err_400.value.code == 400
+        err_400.value.close()
 
         # 4. Negative unit price returns HTTP 422 (never 500)
         req_neg = urllib.request.Request(
@@ -668,6 +695,7 @@ def test_4agent_http_endpoints_ingest_bom_and_error_status_codes(
         with pytest.raises(urllib.error.HTTPError) as err_422:
             urllib.request.urlopen(req_neg, timeout=5)
         assert err_422.value.code == 422
+        err_422.value.close()
 
         # 5. Oversized HTTP payload (> MAX_PAYLOAD_BYTES * 2) returns 422 cleanly without reading unbounded body
         big_body = ("x" * (MAX_PAYLOAD_BYTES * 2 + 1024)).encode("utf-8")
@@ -680,6 +708,7 @@ def test_4agent_http_endpoints_ingest_bom_and_error_status_codes(
         with pytest.raises(urllib.error.HTTPError) as err_big:
             urllib.request.urlopen(req_big, timeout=5)
         assert err_big.value.code == 422
+        err_big.value.close()
     finally:
         server.shutdown()
         server.server_close()
@@ -901,6 +930,7 @@ def test_stress_and_pdf_http_endpoints_end_to_end(
         with pytest.raises(urllib.error.HTTPError) as err_sim:
             urllib.request.urlopen(req_bad_sim, timeout=5)
         assert err_sim.value.code == 422
+        err_sim.value.close()
 
         # 4. POST /api/compliance/export-pdf (agent_pipeline)
         req_pdf_agent = urllib.request.Request(
@@ -944,6 +974,7 @@ def test_stress_and_pdf_http_endpoints_end_to_end(
         with pytest.raises(urllib.error.HTTPError) as err_type:
             urllib.request.urlopen(req_bad_type, timeout=5)
         assert err_type.value.code == 400
+        err_type.value.close()
 
         # 7. POST /api/compliance/export-pdf (malformed direct report payload -> HTTP 422, never 500)
         for bad_payload in (
@@ -960,6 +991,7 @@ def test_stress_and_pdf_http_endpoints_end_to_end(
             with pytest.raises(urllib.error.HTTPError) as err_mal:
                 urllib.request.urlopen(req_malformed, timeout=5)
             assert err_mal.value.code == 422
+            err_mal.value.close()
     finally:
         server.shutdown()
         server.server_close()
@@ -998,5 +1030,297 @@ def test_compliance_pdf_snake_case_summary_alias_compatibility() -> None:
     pdf_bytes = generate_agent_pipeline_pdf(pipe_res)
     assert pdf_bytes.startswith(b"%PDF-1.4\n")
     assert pipe_res["audit_fingerprint_sha256"].encode("ascii") in pdf_bytes
+
+
+def test_usmca_and_evfta_regional_value_content_rvc_constraints() -> None:
+    # 1. USMCA MX -> US with RVC >= 62.5% qualifies for 0% preferential MFN + 0% Sec. 301
+    hs_knit = HS_BY_CODE["6110.20.2069"]
+    mx_qualified = calculate_market_economics(
+        LandedCostInput(
+            sku_code="RVC-MX-PASS",
+            product_name="Fleece Hoodie",
+            hs_code="6110.20.2069",
+            fob_usd=13.0,
+            retail_price_usd=68.0,
+            weight_kg=0.6,
+            origin_country="MX",
+            regional_value_content_pct=65.0,
+            substantial_transformation_verified=True,
+        ),
+        hs_knit,
+        "US",
+    )
+    assert mx_qualified["rvc_qualified"] is True
+    assert mx_qualified["rvc_required_pct"] == 62.5
+    assert mx_qualified["effective_duty_rate_pct"] == 0.0
+
+    # 2. USMCA MX -> US with RVC shortfall (< 62.5%) forfeits 0% FTA preference and pays MFN
+    mx_shortfall = calculate_market_economics(
+        LandedCostInput(
+            sku_code="RVC-MX-FAIL",
+            product_name="Fleece Hoodie",
+            hs_code="6110.20.2069",
+            fob_usd=13.0,
+            retail_price_usd=68.0,
+            weight_kg=0.6,
+            origin_country="MX",
+            regional_value_content_pct=45.0,
+            substantial_transformation_verified=True,
+        ),
+        hs_knit,
+        "US",
+    )
+    assert mx_shortfall["rvc_qualified"] is False
+    assert mx_shortfall["effective_duty_rate_pct"] == pytest.approx(hs_knit.mfn_rates["US"] * 100.0, abs=0.05)
+
+    # 3. EVFTA VN -> EU-DE requires >= 50.0% RVC / double transformation
+    vn_shortfall = calculate_market_economics(
+        LandedCostInput(
+            sku_code="RVC-VN-FAIL",
+            product_name="Fleece Hoodie",
+            hs_code="6110.20.2069",
+            fob_usd=13.0,
+            retail_price_usd=68.0,
+            weight_kg=0.6,
+            origin_country="VN",
+            regional_value_content_pct=30.0,
+            substantial_transformation_verified=True,
+        ),
+        hs_knit,
+        "EU-DE",
+    )
+    assert vn_shortfall["rvc_qualified"] is False
+    assert vn_shortfall["rvc_required_pct"] == 50.0
+    assert vn_shortfall["effective_duty_rate_pct"] == pytest.approx(hs_knit.mfn_rates["EU-DE"] * 100.0, abs=0.05)
+
+
+def test_honest_local_mode_and_real_azure_wiring_hooks(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LOOMPULSE_QUIET_LOGS", "1")
+    monkeypatch.setenv("LOOMPULSE_LLM_OFFLINE", "1")
+    for var in (
+        "AZURE_OPENAI_ENDPOINT",
+        "AZURE_OPENAI_API_KEY",
+        "AZURE_OPENAI_DEPLOYMENT",
+        "AZURE_SEARCH_ENDPOINT",
+        "AZURE_SEARCH_API_KEY",
+        "AZURE_COSMOS_ENDPOINT",
+        "AZURE_COSMOS_KEY",
+        "AZURE_STORAGE_ACCOUNT",
+        "AZURE_STORAGE_SAS_TOKEN",
+        "AZURE_SERVICEBUS_NAMESPACE",
+        "AZURE_SERVICEBUS_SAS_KEY",
+        "AZURE_KEYVAULT_URI",
+        "AZURE_APIM_GATEWAY_URL",
+        "AZURE_APIM_SUBSCRIPTION_KEY",
+        "AZURE_SWA_HOSTNAME",
+        "CONTAINER_APP_NAME",
+        "CONTAINER_APP_REVISION",
+        "APPLICATIONINSIGHTS_CONNECTION_STRING",
+    ):
+        monkeypatch.delenv(var, raising=False)
+
+    ctx = LoomPulseAppContext(
+        db_path=tmp_path / "honest.db",
+        artifact_dir=tmp_path / "dossiers",
+        static_dir=tmp_path / "no_static",
+    )
+    archive_calls: list[str] = []
+    cosmos_calls: list[str] = []
+    search_calls: list[str] = []
+    orig_archive = ctx.azure.archive_dossier_blob
+    orig_cosmos = ctx.azure.replicate_audit_to_cosmos
+    orig_search = ctx.azure.query_tariff_search_index
+
+    def spy_archive(filename: str, content: str | bytes, content_type: str) -> dict:
+        archive_calls.append(filename)
+        return orig_archive(filename, content, content_type)
+
+    def spy_cosmos(audit_id: str, document: dict) -> dict:
+        cosmos_calls.append(audit_id)
+        return orig_cosmos(audit_id, document)
+
+    def spy_search(query: str, top: int = 5) -> dict:
+        search_calls.append(query)
+        return orig_search(query, top=top)
+
+    monkeypatch.setattr(ctx.azure, "archive_dossier_blob", spy_archive)
+    monkeypatch.setattr(ctx.azure, "replicate_audit_to_cosmos", spy_cosmos)
+    monkeypatch.setattr(ctx.azure, "query_tariff_search_index", spy_search)
+
+    server = create_server(host="127.0.0.1", port=0, context=ctx)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{port}"
+
+    try:
+        # 1. Offline status must honestly report Local Deterministic Mode (Azure-Ready)
+        with urllib.request.urlopen(f"{base}/api/v1/azure/status", timeout=5) as resp:
+            status_body = json.loads(resp.read().decode("utf-8"))
+        assert status_body["runtime_profile"] == "Local Deterministic Mode (Azure-Ready)"
+        assert status_body["live_cloud_connected"] == 0
+        assert all(s["mode"] == "Local Deterministic Mode (Azure-Ready)" for s in status_body["services"])
+
+        # 2. 4-Agent pipeline offline must NOT claim Azure AI Document Intelligence or Key Vault HSM
+        req_pipe = urllib.request.Request(
+            f"{base}/api/agents/ingest-bom",
+            data=json.dumps({"sample_id": "smart_hardware_12sku", "use_llm": True}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req_pipe, timeout=5) as resp:
+            pipe_body = json.loads(resp.read().decode("utf-8"))
+        assert pipe_body["runtime_mode"] == "Local Deterministic Mode (Azure-Ready)"
+        for ag in pipe_body["agents"]:
+            assert "Document Intelligence" not in ag["azure_service"]
+            assert "Key Vault HSM" not in ag["azure_service"]
+            assert "Local Deterministic Mode (Azure-Ready)" in ag["azure_service"]
+
+        # 3. HS catalog search consumes query_tariff_search_index()
+        with urllib.request.urlopen(f"{base}/api/v1/hs-catalog?q=earbuds", timeout=5) as resp:
+            cat_body = json.loads(resp.read().decode("utf-8"))
+        assert cat_body["search_mode"] == "Local Deterministic Mode (Azure-Ready)"
+        assert "earbuds" in search_calls
+
+        # 4. export-pdf must invoke archive_dossier_blob(), replicate_audit_to_cosmos(), and attest_dossier_signature()
+        req_pdf = urllib.request.Request(
+            f"{base}/api/compliance/export-pdf",
+            data=json.dumps({"report_type": "agent_pipeline", "pipeline_result": pipe_body}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req_pdf, timeout=5) as resp:
+            assert resp.status == 200
+            assert resp.headers.get("X-Blob-Provider") == "local-deterministic-vault"
+            assert resp.headers.get("X-Cosmos-Provider") == "local-sqlite-ledger"
+            assert resp.headers.get("X-KeyVault-Mode") == "Local Deterministic Mode (Azure-Ready)"
+        assert any(fn.endswith(".pdf") for fn in archive_calls)
+        assert any(cid.startswith("PDF-") for cid in cosmos_calls)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize(
+    "endpoint,raw_body,expected_statuses",
+    [
+        # --- /api/v1/simulate adversarial cases ---
+        ("/api/v1/simulate", b'{"fob_usd": null}', (400, 422)),
+        ("/api/v1/simulate", b'{"annual_units": null}', (400, 422)),
+        ("/api/v1/simulate", b'{"fob_usd": -50}', (400, 422)),
+        ("/api/v1/simulate", b'{"fob_usd": 0}', (400, 422)),
+        ("/api/v1/simulate", b'{"fob_usd": NaN}', (400, 422)),
+        ("/api/v1/simulate", b'{"retail_price_usd": Infinity}', (400, 422)),
+        ("/api/v1/simulate", b'{"fob_usd": "not-a-number"}', (400, 422)),
+        ("/api/v1/simulate", b'{"annual_units": true}', (400, 422)),
+        # --- /api/v1/skus/audit adversarial cases ---
+        ("/api/v1/skus/audit", b'{"product_name": "GaN Charger", "fob_usd": null}', (400, 422)),
+        ("/api/v1/skus/audit", b'{"product_name": "GaN Charger", "annual_units": -10}', (400, 422)),
+        ("/api/v1/skus/audit", b'{"product_name": "GaN Charger", "certifications_held": 123}', (400, 422)),
+        ("/api/v1/skus/audit", b'{"product_name": "GaN Charger", "target_markets": 123}', (400, 422)),
+        ("/api/v1/skus/audit", b'{"product_name": "GaN Charger", "target_markets": []}', (400, 422)),
+        ("/api/v1/skus/audit", b'{"product_name": "GaN Charger", "label_languages_ready": "English"}', (400, 422)),
+        # --- /api/v1/batch/csv adversarial cases ---
+        ("/api/v1/batch/csv", b'{"csv_text": null}', (400, 422)),
+        (
+            "/api/v1/batch/csv",
+            json.dumps({"csv_text": "sku_code,product_name,fob_usd,annual_units\nB1,GaN Charger,abc,500\n"}).encode("utf-8"),
+            (400, 422),
+        ),
+        (
+            "/api/v1/batch/csv",
+            json.dumps({"csv_text": "sku_code,product_name,fob_usd,annual_units\nB2,GaN Charger,12.5,not_int\n"}).encode("utf-8"),
+            (400, 422),
+        ),
+        (
+            "/api/v1/batch/csv",
+            json.dumps({"csv_text": "sku_code,product_name,fob_usd,annual_units\nB3,GaN Charger,-10,500\n"}).encode("utf-8"),
+            (400, 422),
+        ),
+        # --- /api/stress/simulate adversarial cases ---
+        ("/api/stress/simulate", b'{"us_section301_shock_pct": null}', (400, 422)),
+        ("/api/stress/simulate", b'{"eu_cbam_eur_per_ton": "invalid"}', (400, 422)),
+        ("/api/stress/simulate", b'{"us_section301_shock_pct": NaN}', (400, 422)),
+        ("/api/stress/simulate", b'{"custom_items": [{"product_name": "X", "unit_price_usd": -5, "quantity": 10}]}', (400, 422)),
+        # --- Malformed JSON / non-object JSON ---
+        ("/api/v1/simulate", b'[1, 2, 3]', (400, 422)),
+        ("/api/v1/skus/audit", b'{broken json', (400, 422)),
+    ],
+)
+def test_adversarial_http_fuzz_never_500_or_nan(
+    endpoint: str,
+    raw_body: bytes,
+    expected_statuses: tuple[int, ...],
+    tmp_path: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LOOMPULSE_QUIET_LOGS", "1")
+    monkeypatch.setenv("LOOMPULSE_LLM_OFFLINE", "1")
+    ctx = LoomPulseAppContext(
+        db_path=tmp_path / "fuzz.db",
+        artifact_dir=tmp_path / "dossiers",
+        static_dir=tmp_path / "no_static",
+    )
+    server = create_server(host="127.0.0.1", port=0, context=ctx)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{port}{endpoint}"
+
+    try:
+        req = urllib.request.Request(
+            url,
+            data=raw_body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with pytest.raises(urllib.error.HTTPError) as err:
+            urllib.request.urlopen(req, timeout=5)
+        with err.value as e:
+            assert e.code in expected_statuses
+            err_json = json.loads(e.read().decode("utf-8"))
+        assert isinstance(err_json.get("error"), str) and err_json["error"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_max_payload_bytes_rejected_cleanly_across_json_endpoints(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("LOOMPULSE_QUIET_LOGS", "1")
+    monkeypatch.setenv("LOOMPULSE_LLM_OFFLINE", "1")
+    ctx = LoomPulseAppContext(
+        db_path=tmp_path / "oversize.db",
+        artifact_dir=tmp_path / "dossiers",
+        static_dir=tmp_path / "no_static",
+    )
+    server = create_server(host="127.0.0.1", port=0, context=ctx)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{port}"
+
+    oversized_json = json.dumps({"product_name": "A" * (MAX_PAYLOAD_BYTES + 2048)}).encode("utf-8")
+    try:
+        for ep in ("/api/v1/simulate", "/api/v1/skus/audit", "/api/v1/batch/csv", "/api/stress/simulate"):
+            req = urllib.request.Request(
+                f"{base}{ep}",
+                data=oversized_json,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with pytest.raises(urllib.error.HTTPError) as err:
+                urllib.request.urlopen(req, timeout=5)
+            with err.value as e:
+                assert e.code == 422
+                payload = json.loads(e.read().decode("utf-8"))
+            assert payload["code"] == "PAYLOAD_TOO_LARGE"
+    finally:
+        server.shutdown()
+        server.server_close()
+
 
 

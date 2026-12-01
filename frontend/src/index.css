@@ -827,12 +827,18 @@ textarea:focus-visible,
 
 @container (width < 600px) {
   .ledger-table,
+  .ledger-table caption,
   .ledger-table thead,
   .ledger-table tbody,
   .ledger-table tr,
   .ledger-table th,
   .ledger-table td {
     display: block;
+  }
+  .ledger-table caption {
+    width: 100%;
+    box-sizing: border-box;
+    white-space: normal;
   }
   .ledger-table thead {
     display: none;
