@@ -25,7 +25,7 @@ from typing import Any
 
 from .compliance_engine import classify_hs_code
 from .hs_knowledge import HS_BY_CODE, MARKETS
-from .tariff_engine import LandedCostInput, calculate_market_economics
+from .tariff_engine import LandedCostInput, calculate_market_economics, evaluate_fta_rvc_eligibility
 
 EUR_TO_USD = 1.08
 
@@ -456,6 +456,7 @@ def run_tariff_stress_simulation(
         total_tariff_shock_delta += tariff_shock_delta_usd
         total_rescued_margin += rescued_usd
 
+        rerouted_rvc = evaluate_fta_rvc_eligibility(best_origin, mkt)
         sku_row = {
             "sku_code": spec.sku_code,
             "product_name": spec.product_name,
@@ -478,6 +479,9 @@ def run_tariff_stress_simulation(
             "rescued_margin_usd": rescued_usd,
             "recommended_origin": best_origin,
             "recommended_route": best_route_label,
+            "rvc_required_pct": rerouted_rvc["rvc_required_pct"],
+            "rvc_qualified": rerouted_rvc["rvc_qualified"],
+            "origin_rule_citation": rerouted_rvc["origin_rule_citation"],
             "floor_breached_shock": floor_breached_shock,
             "floor_breached_post": floor_breached_post,
             "action_tier": action_tier,

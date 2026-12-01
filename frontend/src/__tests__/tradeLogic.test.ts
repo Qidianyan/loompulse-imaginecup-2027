@@ -268,10 +268,18 @@ describe('LoomPulse AI Swiss Trade Desk Unit Contracts', () => {
     expect(src).not.toMatch(/\bTODO\b|\bFIXME\b|NotImplementedError|#2563eb|#3b82f6|#7c3aed/i);
   });
 
-  it('verifies AgentPipelineStudio wires real Compliance Dossier PDF export alongside Audit JSON', async () => {
+  it('verifies AgentPipelineStudio wires real Compliance Dossier PDF export alongside Audit JSON and use_llm toggle', async () => {
     const src = await readLocalText('../components/AgentPipelineStudio.tsx');
     expect(src).toContain('exportComplianceDossierPdf');
     expect(src).toContain('export-agent-pdf-btn');
     expect(src).toContain('agent-pdf-notice');
+    expect(src).toContain('toggle-use-llm');
+    expect(src).toContain('use_llm');
+    expect(src).toContain('Local Deterministic Mode (Azure-Ready');
+    expect(src).not.toContain('Azure AI Document Intelligence');
+    expect(src).not.toContain('Azure Key Vault HSM');
+
+    const css = await readLocalText('../index.css');
+    expect(css).toMatch(/\.ledger-table caption[\s\S]*width:\s*100%/);
   });
 });

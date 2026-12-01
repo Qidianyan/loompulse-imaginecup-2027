@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import os
 import pathlib
+import subprocess
 import sys
 import tempfile
 import threading
@@ -119,6 +120,9 @@ def main() -> None:
                 page.wait_for_timeout(400)
                 margin_vn = page.text_content('[data-testid="kpi-selected-margin"]') or ""
                 assert margin_vn != margin_after, "Origin shift CN -> VN did not recalculate"
+                page.evaluate("window.scrollTo(0, 0)")
+                page.wait_for_timeout(200)
+                page.screenshot(path=str(MATERIALS_DIR / "ui_01_tariff_simulator.png"))
                 print(f"[E2E] Tab 1 Tariff Simulator OK (US margin: {margin_before} -> {margin_after} -> VN {margin_vn})")
 
                 # 2. View 2: 4-Agent Pipeline + AD/CVD + Compliance PDF Export
@@ -126,6 +130,9 @@ def main() -> None:
                 page.wait_for_selector('[data-testid="kpi-total-savings"]', timeout=10000)
                 savings_text = page.text_content('[data-testid="kpi-total-savings"]') or ""
                 assert "$59,734" in savings_text, f"Unexpected 12-SKU savings: {savings_text}"
+                page.evaluate("window.scrollTo(0, 0)")
+                page.wait_for_timeout(200)
+                page.screenshot(path=str(MATERIALS_DIR / "ui_v6_agent_pipeline.png"))
 
                 with page.expect_download(timeout=15000) as dl_agent:
                     page.click('[data-testid="export-agent-pdf-btn"]')
@@ -137,6 +144,9 @@ def main() -> None:
                 page.wait_for_timeout(400)
                 risk_text = page.text_content('[data-testid="kpi-risk-count"]') or ""
                 assert "5 Critical" in risk_text, f"Expected 5 Critical AD/CVD flags, got: {risk_text}"
+                page.evaluate("window.scrollTo(0, 0)")
+                page.wait_for_timeout(200)
+                page.screenshot(path=str(MATERIALS_DIR / "ui_v6_antidumping_alerts.png"))
                 print(f"[E2E] Tab 2 4-Agent Pipeline OK (12-SKU={savings_text.strip()}, AD/CVD={risk_text.strip()}, PDF={agent_pdf.stat().st_size}B)")
 
                 # 3. View 3: 50-SKU Tariff Stress Lab + Live Slider + Stress PDF Export
@@ -155,6 +165,9 @@ def main() -> None:
                 page.wait_for_timeout(450)
                 exp_after = page.text_content('[data-testid="stress-kpi-exposure"]') or ""
                 assert exp_before != exp_after, f"Sec.301 +60% did not update exposure ({exp_before})"
+                page.evaluate("window.scrollTo(0, 0)")
+                page.wait_for_timeout(200)
+                page.screenshot(path=str(MATERIALS_DIR / "ui_v6_tariff_stress.png"))
 
                 with page.expect_download(timeout=15000) as dl_stress:
                     page.click('[data-testid="export-stress-pdf-btn"]')
@@ -170,6 +183,9 @@ def main() -> None:
                 page.wait_for_selector('[data-testid="llm-reasoning-panel"]', timeout=8000)
                 page_text = page.inner_text("main")
                 assert "LP-IOT-770" in page_text and "8516.71.0020" in page_text
+                page.evaluate("window.scrollTo(0, 0)")
+                page.wait_for_timeout(200)
+                page.screenshot(path=str(MATERIALS_DIR / "ui_02_compliance_auditor.png"))
 
                 page.click('[data-testid="compliance-tab-SA"]')
                 page.wait_for_timeout(150)
@@ -195,7 +211,33 @@ def main() -> None:
                 page.wait_for_timeout(250)
                 az_count = page.text_content('[data-testid="azure-service-count"]') or ""
                 assert "10 / 10" in az_count, f"Expected 10 / 10 Azure services, got: {az_count}"
+                page.evaluate("window.scrollTo(0, 0)")
+                page.wait_for_timeout(200)
+                page.screenshot(path=str(MATERIALS_DIR / "ui_03_azure_console.png"))
                 print("[E2E] Tab 5 Azure 10-Service Cloud Console OK")
+
+                # Composite fresh V7 PDF Dossier Spread (Page 1 of Agent PDF + Page 1 of Stress PDF)
+                subprocess.run(
+                    ["pdftoppm", "-png", "-r", "180", "-f", "1", "-l", "1", "-singlefile", str(agent_pdf), str(tmp_path / "p1_agent")],
+                    check=True,
+                )
+                subprocess.run(
+                    ["pdftoppm", "-png", "-r", "180", "-f", "1", "-l", "1", "-singlefile", str(stress_pdf), str(tmp_path / "p1_stress")],
+                    check=True,
+                )
+                spread_html = tmp_path / "pdf_spread.html"
+                spread_html.write_text(
+                    f"""<!doctype html><html><body style="margin:0;width:1600px;height:900px;background:#f4f4f1;display:flex;align-items:center;justify-content:center;gap:42px;">
+                    <img src="{(tmp_path / 'p1_agent.png').resolve().as_uri()}" style="height:820px;box-shadow:0 12px 32px rgba(0,0,0,0.12);border:1px solid #d4d4d0;background:#fff;" />
+                    <img src="{(tmp_path / 'p1_stress.png').resolve().as_uri()}" style="height:820px;box-shadow:0 12px 32px rgba(0,0,0,0.12);border:1px solid #d4d4d0;background:#fff;" />
+                    </body></html>""",
+                    encoding="utf-8",
+                )
+                spread_page = browser.new_page(viewport={"width": 1600, "height": 900}, device_scale_factor=1.2)
+                spread_page.goto(spread_html.resolve().as_uri(), wait_until="networkidle")
+                spread_page.screenshot(path=str(MATERIALS_DIR / "ui_v6_pdf_dossier_preview.png"))
+                spread_page.close()
+                print("[E2E] Refreshed V7 UI screenshots + live PDF spread -> materials/ui_*.png")
 
                 assert not console_errors, f"Browser console errors: {console_errors}"
                 assert not page_errors, f"Uncaught page errors: {page_errors}"

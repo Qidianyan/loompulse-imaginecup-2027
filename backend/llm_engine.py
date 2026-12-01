@@ -174,7 +174,7 @@ def _call_chat_completion(
     url: str,
     headers: dict[str, str],
     payload: dict[str, Any],
-    timeout_sec: float = 10.0,
+    timeout_sec: float = 15.0,
 ) -> tuple[str, dict[str, Any]]:
     req = urllib.request.Request(
         url,
@@ -197,7 +197,7 @@ def analyze_sku_with_llm(
     origin_country: str = "CN",
     baseline_hs: str = "",
     baseline_title: str = "",
-    timeout_sec: float = 4.5,
+    timeout_sec: float = 15.0,
 ) -> dict[str, Any]:
     """Run real LLM cross-border HS-10 & multi-market regulatory analysis with deterministic fallback.
 
@@ -332,7 +332,7 @@ def analyze_sku_with_llm(
 
     return {
         "provider": "deterministic-verified-fallback",
-        "azure_service": "Azure AI Foundry / Azure OpenAI (Deterministic Rule Guard)",
+        "azure_service": "Local Deterministic Mode (Azure-Ready · WCO GRI Rule Guard)",
         "model": "loompulse-wco-gri-deterministic-v2",
         "live_llm_used": False,
         "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1),

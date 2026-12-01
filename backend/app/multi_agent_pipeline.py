@@ -3,7 +3,7 @@
 Orchestrates four traceable, independently timed Azure AI Agent stages over raw
 commercial invoices and multi-SKU Bills of Materials (CSV, JSON, or plain invoice text):
 
-  1. Agent 1 · Document Intelligence Parser (Azure AI Document Intelligence)
+  1. Agent 1 · Structured BOM & Invoice Parser (Azure Container Apps + Blob intake)
      Extracts and validates structured SKU line items (name, materials, unit price,
      quantity, origin, target market) and red-flags missing metadata.
   2. Agent 2 · WCO GRI 1–6 HS Classifier (Azure AI Foundry / OpenAI + AI Search)
@@ -11,9 +11,9 @@ commercial invoices and multi-SKU Bills of Materials (CSV, JSON, or plain invoic
      to emit 6/10-digit HS codes, WCO GRI legal citations, and confidence scores.
   3. Agent 3 · 8-Country FTA & Tariff Route Optimizer (Azure Container Apps Engine)
      Evaluates all 8 destination corridors (US, EU-DE, UK, JP, SA, AE, AU, MX) and
-     preferential FTA origin pathways (USMCA, EVFTA, UKVFTA, CPTPP/RCEP) to quantify
+     preferential FTA origin pathways (USMCA, EVFTA, UKVFTA, CPTPP/RCEP with RVC rules) to quantify
      baseline duty vs. optimized landed duty and exact net USD savings (totalSavingsUsd).
-  4. Agent 4 · Customs Audit & Compliance Verifier (Azure Key Vault HSM + Cosmos DB)
+  4. Agent 4 · Customs Audit & Compliance Verifier (Azure Key Vault + Cosmos DB)
      Audits AD/CVD anti-dumping exposure, restricted/hazmat rules, and WTO Art. 1
      undervaluation anomalies, sealing the audit record with a deterministic SHA-256 hash.
 """
@@ -31,9 +31,10 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
+from .azure_adapters import HONEST_LOCAL_MODE
 from .compliance_engine import audit_market_compliance, classify_hs_code
 from .hs_knowledge import HS_BY_CODE, HSRecord, MARKET_ORDER, MARKETS
-from .tariff_engine import LandedCostInput, calculate_market_economics
+from .tariff_engine import LandedCostInput, calculate_market_economics, evaluate_fta_rvc_eligibility
 
 MAX_PAYLOAD_BYTES = 512 * 1024  # 512 KB ceiling for synchronous invoice ingestion
 MAX_LINE_ITEMS = 100
@@ -318,9 +319,9 @@ def list_sample_invoices() -> list[dict[str, Any]]:
 
 
 def _parse_positive_float(raw: Any, field_name: str, line_no: int) -> float:
-    if raw is None or str(raw).strip() == "":
+    if raw is None or isinstance(raw, (bool, dict, list, tuple, set)) or str(raw).strip() == "":
         raise PipelineValidationError(
-            f"Line {line_no}: missing required numeric field '{field_name}'.",
+            f"Line {line_no}: missing or invalid numeric field '{field_name}'.",
             status_code=422,
             code="INVALID_LINE_ITEM",
         )
@@ -811,11 +812,15 @@ def _optimize_line_fta_route(
     lowest_duty_corridor = min(eight_corridors, key=lambda c: (c["line_duty_usd"], c["market_code"]))
 
     line_savings_usd = round(max(0.0, baseline_duty_usd - best_duty_usd), 2)
+    rvc_eval = evaluate_fta_rvc_eligibility(best_origin, target_mkt)
     return {
         "target_market": target_mkt,
         "baseline_origin": item["origin_country"],
         "recommended_origin": best_origin,
         "fta_program": best_fta_label,
+        "rvc_required_pct": rvc_eval["rvc_required_pct"],
+        "rvc_qualified": rvc_eval["rvc_qualified"],
+        "origin_rule_citation": rvc_eval["origin_rule_citation"],
         "original_duty_rate_pct": baseline_duty_rate_pct,
         "optimized_duty_rate_pct": best_duty_rate_pct,
         "original_duty_usd": baseline_duty_usd,
@@ -959,6 +964,7 @@ def run_multi_agent_bom_pipeline(
     doc_format: str = "auto",
     default_target_market: str = "",
     use_llm: bool = False,
+    azure_hub: Any | None = None,
 ) -> dict[str, Any]:
     """Execute the full 4-Agent Autonomous Azure Customs & BOM Orchestration Pipeline."""
     if not isinstance(content, str) or not content.lstrip("\ufeff").strip():
@@ -980,7 +986,7 @@ def run_multi_agent_bom_pipeline(
     detected_format = _detect_format(content, doc_format, filename)
 
     # =========================================================================
-    # AGENT 1 · Document Intelligence Parser
+    # AGENT 1 · Structured BOM & Invoice Parser
     # =========================================================================
     a1_t0 = time.perf_counter()
     if detected_format == "json":
@@ -1025,6 +1031,13 @@ def run_multi_agent_bom_pipeline(
             }
         )
 
+    search_meta: dict[str, Any] = {"provider": "local-deterministic-hs-index", "hits": 0, "results": []}
+    if azure_hub is not None and parsed_items:
+        try:
+            search_meta = azure_hub.query_tariff_search_index(parsed_items[0]["product_name"])
+        except Exception:
+            search_meta = {"provider": "local-deterministic-hs-index", "hits": 0, "results": []}
+
     if use_llm and parsed_items:
         try:
             try:
@@ -1041,7 +1054,7 @@ def run_multi_agent_bom_pipeline(
                 origin_country=lead_item["origin_country"],
                 baseline_hs=lead_cls["hs_code"],
                 baseline_title=lead_cls["hs_title"],
-                timeout_sec=3.0,
+                timeout_sec=15.0,
             )
         except (ImportError, OSError, ValueError, RuntimeError, KeyError):
             llm_summary = None
@@ -1135,6 +1148,9 @@ def run_multi_agent_bom_pipeline(
                 "savings_usd": opt["savings_usd"],
                 "recommended_origin": opt["recommended_origin"],
                 "fta_program": opt["fta_program"],
+                "rvc_required_pct": opt["rvc_required_pct"],
+                "rvc_qualified": opt["rvc_qualified"],
+                "origin_rule_citation": opt["origin_rule_citation"],
                 "lowest_duty_corridor": opt["lowest_duty_corridor"],
                 "risk_level": ver["risk_level"],
                 "risk_findings": ver["findings"],
@@ -1175,15 +1191,83 @@ def run_multi_agent_bom_pipeline(
         json.dumps(canonical_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
 
+    kv_attest: dict[str, Any] = {
+        "provider": "local-deterministic-sha256",
+        "mode": HONEST_LOCAL_MODE,
+        "hsm_backed": False,
+        "signature_hex": audit_fingerprint,
+    }
+    cosmos_sync: dict[str, Any] = {
+        "provider": "local-sqlite-ledger",
+        "mode": HONEST_LOCAL_MODE,
+        "audit_id": f"BOM-{audit_fingerprint[:12]}",
+        "replicated": False,
+    }
+    if azure_hub is not None:
+        kv_attest = azure_hub.attest_dossier_signature(audit_fingerprint)
+        cosmos_sync = azure_hub.replicate_audit_to_cosmos(
+            f"BOM-{audit_fingerprint[:12]}",
+            {
+                "sku_code": line_results[0]["sku_code"] if line_results else "BOM-BATCH",
+                "filename": filename,
+                "total_skus": len(line_results),
+                "total_savings_usd": total_savings_usd,
+                "audit_fingerprint_sha256": audit_fingerprint,
+            },
+        )
+
     a4_ms = round((time.perf_counter() - a4_t0) * 1000.0, 2)
     total_ms = round((time.perf_counter() - pipeline_t0) * 1000.0, 2)
+
+    container_live = bool(azure_hub and azure_hub.is_service_live("azure_container_apps"))
+    agent1_service = (
+        "Azure Container Apps Structured BOM Parser"
+        if container_live
+        else f"{HONEST_LOCAL_MODE} · Target: Azure Container Apps + Blob Storage"
+    )
+    llm_provider = (llm_summary or {}).get("provider", "deterministic-wco-gri-v4")
+    llm_live = bool((llm_summary or {}).get("live_llm_used"))
+    search_live = search_meta.get("provider") == "azure-ai-search-live"
+    if llm_provider == "azure-openai-live":
+        agent2_service = (
+            "Azure AI Foundry / OpenAI + Azure AI Search (Live)"
+            if search_live
+            else "Azure AI Foundry / OpenAI (Live) + Local HS Index"
+        )
+    elif llm_live:
+        agent2_service = (
+            f"OpenAI-Compatible Gateway ({llm_provider}) + Azure AI Search (Live)"
+            if search_live
+            else f"OpenAI-Compatible Gateway ({llm_provider}) + Local HS Index"
+        )
+    elif search_live:
+        agent2_service = "Azure AI Search (Live) + Deterministic WCO GRI Rules"
+    else:
+        agent2_service = f"{HONEST_LOCAL_MODE} · Target: Azure AI Foundry + AI Search"
+
+    agent3_service = (
+        "Azure Container Apps Tariff Engine"
+        if container_live
+        else f"{HONEST_LOCAL_MODE} · Target: Azure Container Apps"
+    )
+    kv_live = kv_attest.get("provider") == "azure-keyvault-live"
+    cosmos_live = bool(cosmos_sync.get("replicated"))
+    if kv_live and cosmos_live:
+        agent4_service = "Azure Key Vault + Cosmos DB (Live)"
+    elif kv_live or cosmos_live:
+        agent4_service = f"{'Azure Key Vault' if kv_live else 'Local SHA-256'} + {'Cosmos DB (Live)' if cosmos_live else 'Local SQLite'}"
+    else:
+        agent4_service = f"{HONEST_LOCAL_MODE} · Target: Azure Key Vault + Cosmos DB"
+
+    any_cloud_live = container_live or llm_provider == "azure-openai-live" or search_live or kv_live or cosmos_live
+    runtime_mode = "azure-cloud-live" if any_cloud_live else HONEST_LOCAL_MODE
 
     agents = [
         {
             "agent_id": "agent-1-doc-parser",
             "step": 1,
-            "name": "Document Intelligence Parser",
-            "azure_service": "Azure AI Document Intelligence",
+            "name": "Structured BOM & Invoice Parser",
+            "azure_service": agent1_service,
             "status": "COMPLETED",
             "duration_ms": a1_ms,
             "summary": (
@@ -1193,7 +1277,7 @@ def run_multi_agent_bom_pipeline(
             "citations": [
                 f"Format: {detected_format.upper()} ({filename})",
                 f"Incoterms: {doc_meta.get('incoterms', 'FOB')}",
-                f"Validated fields: product_name, unit_price_usd > 0, quantity > 0, origin",
+                "Validated fields: product_name, unit_price_usd > 0, quantity > 0, origin",
             ],
             "metrics": {
                 "lines_extracted": len(parsed_items),
@@ -1206,30 +1290,33 @@ def run_multi_agent_bom_pipeline(
             "agent_id": "agent-2-hs-classifier",
             "step": 2,
             "name": "WCO GRI 1 to 6 HS Classifier",
-            "azure_service": "Azure AI Foundry / OpenAI + AI Search",
+            "azure_service": agent2_service,
             "status": "COMPLETED",
             "duration_ms": a2_ms,
             "summary": (
                 f"Classified {len(classifications)} SKUs across 46-entry HS-10 schedule "
-                f"(avg confidence {avg_confidence * 100:.1f}%, WCO GRI 1/2(a)/3(b)/6 legal citations)."
+                f"(avg confidence {avg_confidence * 100:.1f}%, WCO GRI 1/2(a)/3(b)/6 legal citations; "
+                f"provider={llm_provider})."
             ),
             "citations": sorted({c["gri_rule"] for c in classifications})[:4],
             "metrics": {
                 "skus_classified": len(classifications),
                 "avg_confidence_pct": round(avg_confidence * 100.0, 1),
                 "unique_hs_headings": len({c["hs6_code"] for c in classifications}),
-                "llm_provider": (llm_summary or {}).get("provider", "deterministic-wco-gri-v4"),
+                "llm_provider": llm_provider,
+                "search_provider": str(search_meta.get("provider", "local-deterministic-hs-index")),
+                "search_hits": int(search_meta.get("hits", 0)),
             },
         },
         {
             "agent_id": "agent-3-fta-optimizer",
             "step": 3,
             "name": "8-Country FTA & Tariff Route Optimizer",
-            "azure_service": "Azure Container Apps Tariff Engine",
+            "azure_service": agent3_service,
             "status": "COMPLETED",
             "duration_ms": a3_ms,
             "summary": (
-                f"Simulated 8 destination corridors + USMCA/EVFTA/UKVFTA/CPTPP routes: "
+                f"Simulated 8 destination corridors + USMCA/EVFTA/UKVFTA/CPTPP RVC routes: "
                 f"reduced duty from ${total_original_duty:,.2f} to ${total_optimized_duty:,.2f} "
                 f"(net savings ${total_savings_usd:,.2f}, -{savings_pct:.1f}%)."
             ),
@@ -1246,7 +1333,7 @@ def run_multi_agent_bom_pipeline(
             "agent_id": "agent-4-audit-verifier",
             "step": 4,
             "name": "Customs Audit & Compliance Verifier",
-            "azure_service": "Azure Key Vault HSM + Cosmos DB",
+            "azure_service": agent4_service,
             "status": "COMPLETED",
             "duration_ms": a4_ms,
             "summary": (
@@ -1256,7 +1343,7 @@ def run_multi_agent_bom_pipeline(
             "citations": [
                 "WTO Customs Valuation Agreement Art. 1 & 17",
                 "US DOC AD/CVD & Sec. 301 / EU Reg 2019/73 & 2019/1198",
-                f"SHA-256 Fingerprint: {audit_fingerprint[:16]}…",
+                f"SHA-256 Fingerprint: {audit_fingerprint[:16]}… ({kv_attest['provider']})",
             ],
             "metrics": {
                 "critical_flags": critical_count,
@@ -1264,12 +1351,22 @@ def run_multi_agent_bom_pipeline(
                 "warn_flags": warn_count,
                 "ad_cvd_hits": ad_cvd_hits,
                 "undervaluation_hits": underval_hits,
+                "key_vault_provider": str(kv_attest["provider"]),
+                "cosmos_provider": str(cosmos_sync["provider"]),
             },
         },
     ]
 
     return {
         "pipeline_version": "v4.1-4agent-azure",
+        "runtime_mode": runtime_mode,
+        "azure_execution_provenance": {
+            "mode": runtime_mode,
+            "llm_provider": llm_provider,
+            "search_provider": search_meta.get("provider"),
+            "key_vault_attestation": kv_attest,
+            "cosmos_sync": cosmos_sync,
+        },
         "executed_at_utc": dt.datetime.now(dt.timezone.utc).isoformat(),
         "filename": filename,
         "detected_format": detected_format,

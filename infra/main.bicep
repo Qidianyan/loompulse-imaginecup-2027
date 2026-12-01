@@ -9,11 +9,11 @@
 //   2. Azure AI Search                 (Microsoft.Search/searchServices)
 //   3. Azure Cosmos DB                 (Microsoft.DocumentDB/databaseAccounts)
 //   4. Azure Container Apps            (Microsoft.App/containerApps + managedEnvironments)
-//   5. Azure Static Web Apps           (Microsoft.Web/staticSites)
+//   5. Azure Static Web Apps           (Microsoft.Web/staticSites + linkedBackends)
 //   6. Azure Blob Storage              (Microsoft.Storage/storageAccounts)
 //   7. Azure Service Bus               (Microsoft.ServiceBus/namespaces)
-//   8. Azure Key Vault                 (Microsoft.KeyVault/vaults)
-//   9. Azure API Management            (Microsoft.ApiManagement/service)
+//   8. Azure Key Vault                 (Microsoft.KeyVault/vaults + RBAC + Key Vault Secrets)
+//   9. Azure API Management            (Microsoft.ApiManagement/service + subscriptions)
 //  10. Azure Monitor / App Insights    (Microsoft.OperationalInsights + Microsoft.Insights)
 // ============================================================================
 
@@ -33,7 +33,10 @@ param environmentName string = 'prod'
 param location string = 'eastus2'
 
 @description('Container image URI for LoomPulse AI Python API backend')
-param apiContainerImage string = 'mcr.microsoft.com/azuredocs/containerapps-helloworld:latest'
+param apiContainerImage string = 'ghcr.io/elidot/loompulse-api:1.0.0'
+
+@description('Container App revision tag')
+param containerAppRevision string = 'v6-prod-r1'
 
 @description('Publisher email for Azure API Management gateway')
 param publisherEmail string = 'support@elidot.com'
@@ -42,6 +45,8 @@ param publisherEmail string = 'support@elidot.com'
 param publisherName string = 'Shanghai Elidot Technology Co., Ltd. (ELIDOT)'
 
 var uniqueSuffix = take(uniqueString(resourceGroup().id, projectPrefix, environmentName), 6)
+var containerAppName = 'ca-${projectPrefix}-api-${environmentName}'
+var searchIndexName = 'loompulse-tariff-rules'
 var tags = {
   application: 'LoomPulse AI'
   competition: 'ImagineCup2027'
@@ -250,6 +255,18 @@ resource serviceBusNamespace 'Microsoft.ServiceBus/namespaces@2022-10-01-preview
   }
 }
 
+resource serviceBusAuthRule 'Microsoft.ServiceBus/namespaces/AuthorizationRules@2022-10-01-preview' = {
+  parent: serviceBusNamespace
+  name: 'RootManageSharedAccessKey'
+  properties: {
+    rights: [
+      'Listen'
+      'Manage'
+      'Send'
+    ]
+  }
+}
+
 resource skuAuditQueue 'Microsoft.ServiceBus/namespaces/queues@2022-10-01-preview' = {
   parent: serviceBusNamespace
   name: 'sku-audit-queue'
@@ -257,108 +274,6 @@ resource skuAuditQueue 'Microsoft.ServiceBus/namespaces/queues@2022-10-01-previe
     deadLetteringOnMessageExpiration: true
     maxDeliveryCount: 5
     lockDuration: 'PT2M'
-  }
-}
-
-// ============================================================================
-// 4. Azure Container Apps (Autoscaling Python Trade & Compliance API)
-// ============================================================================
-resource containerAppEnv 'Microsoft.App/managedEnvironments@2024-03-01' = {
-  name: 'cae-${projectPrefix}-${environmentName}-${uniqueSuffix}'
-  location: location
-  tags: tags
-  properties: {
-    appLogsConfiguration: {
-      destination: 'log-analytics'
-      logAnalyticsConfiguration: {
-        customerId: logAnalytics.properties.customerId
-        sharedKey: logAnalytics.listKeys().primarySharedKey
-      }
-    }
-  }
-}
-
-resource containerApp 'Microsoft.App/containerApps@2024-03-01' = {
-  name: 'ca-${projectPrefix}-api-${environmentName}'
-  location: location
-  tags: tags
-  identity: {
-    type: 'SystemAssigned'
-  }
-  properties: {
-    managedEnvironmentId: containerAppEnv.id
-    configuration: {
-      ingress: {
-        external: true
-        targetPort: 8088
-        transport: 'auto'
-        allowInsecure: false
-      }
-      secrets: [
-        {
-          name: 'openai-api-key'
-          value: openAiAccount.listKeys().key1
-        }
-        {
-          name: 'search-api-key'
-          value: aiSearch.listAdminKeys().primaryKey
-        }
-        {
-          name: 'cosmos-master-key'
-          value: cosmosAccount.listKeys().primaryMasterKey
-        }
-        {
-          name: 'appinsights-conn'
-          value: appInsights.properties.ConnectionString
-        }
-      ]
-    }
-    template: {
-      containers: [
-        {
-          name: 'loompulse-api'
-          image: apiContainerImage
-          resources: {
-            cpu: json('0.5')
-            memory: '1Gi'
-          }
-          env: [
-            { name: 'AZURE_LOCATION', value: location }
-            { name: 'AZURE_RESOURCE_GROUP', value: resourceGroup().name }
-            { name: 'AZURE_OPENAI_ENDPOINT', value: openAiAccount.properties.endpoint }
-            { name: 'AZURE_OPENAI_DEPLOYMENT', value: openAiChatDeployment.name }
-            { name: 'AZURE_OPENAI_API_KEY', secretRef: 'openai-api-key' }
-            { name: 'AZURE_SEARCH_ENDPOINT', value: 'https://${aiSearch.name}.search.windows.net' }
-            { name: 'AZURE_SEARCH_INDEX', value: 'loompulse-tariff-rules' }
-            { name: 'AZURE_SEARCH_API_KEY', secretRef: 'search-api-key' }
-            { name: 'AZURE_COSMOS_ENDPOINT', value: cosmosAccount.properties.documentEndpoint }
-            { name: 'AZURE_COSMOS_DATABASE', value: cosmosDatabase.name }
-            { name: 'AZURE_COSMOS_CONTAINER', value: cosmosAuditsContainer.name }
-            { name: 'AZURE_COSMOS_KEY', secretRef: 'cosmos-master-key' }
-            { name: 'AZURE_STORAGE_ACCOUNT', value: storageAccount.name }
-            { name: 'AZURE_STORAGE_CONTAINER', value: dossiersContainer.name }
-            { name: 'AZURE_SERVICEBUS_NAMESPACE', value: serviceBusNamespace.name }
-            { name: 'AZURE_SERVICEBUS_QUEUE', value: skuAuditQueue.name }
-            { name: 'AZURE_KEYVAULT_URI', value: keyVault.properties.vaultUri }
-            { name: 'APPLICATIONINSIGHTS_CONNECTION_STRING', secretRef: 'appinsights-conn' }
-          ]
-        }
-      ]
-      scale: {
-        minReplicas: 1
-        maxReplicas: 10
-        rules: [
-          {
-            name: 'http-concurrency'
-            http: {
-              metadata: {
-                concurrentRequests: '50'
-              }
-            }
-          }
-        ]
-      }
-    }
   }
 }
 
@@ -376,17 +291,6 @@ resource staticWebApp 'Microsoft.Web/staticSites@2023-12-01' = {
   properties: {
     stagingEnvironmentPolicy: 'Enabled'
     allowConfigFileUpdates: true
-  }
-}
-
-// Grant Container App Managed Identity least-privilege Key Vault Secrets User RBAC
-resource keyVaultSecretsUserRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
-  name: guid(keyVault.id, containerApp.id, '4633458b-17de-408a-b874-0445c86b69e6')
-  scope: keyVault
-  properties: {
-    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '4633458b-17de-408a-b874-0445c86b69e6')
-    principalId: containerApp.identity.principalId
-    principalType: 'ServicePrincipal'
   }
 }
 
@@ -410,6 +314,263 @@ resource apimService 'Microsoft.ApiManagement/service@2023-09-01-preview' = {
   }
 }
 
+resource apimMerchantProduct 'Microsoft.ApiManagement/service/products@2023-09-01-preview' = {
+  parent: apimService
+  name: 'loompulse-enterprise-tier'
+  properties: {
+    displayName: 'LoomPulse Enterprise Trade API'
+    subscriptionRequired: true
+    approvalRequired: false
+    state: 'published'
+  }
+}
+
+resource apimMerchantSub 'Microsoft.ApiManagement/service/subscriptions@2023-09-01-preview' = {
+  parent: apimService
+  name: 'loompulse-merchant-primary'
+  properties: {
+    displayName: 'LoomPulse Primary Merchant Subscription'
+    scope: apimMerchantProduct.id
+    state: 'active'
+  }
+}
+
+// ============================================================================
+// Store Service Credentials Inside Azure Key Vault (Zero Raw Secret Leakage)
+// ============================================================================
+resource kvSecretOpenAi 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
+  parent: keyVault
+  name: 'openai-api-key'
+  properties: {
+    value: openAiAccount.listKeys().key1
+  }
+}
+
+resource kvSecretSearch 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
+  parent: keyVault
+  name: 'search-api-key'
+  properties: {
+    value: aiSearch.listAdminKeys().primaryKey
+  }
+}
+
+resource kvSecretCosmos 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
+  parent: keyVault
+  name: 'cosmos-master-key'
+  properties: {
+    value: cosmosAccount.listKeys().primaryMasterKey
+  }
+}
+
+resource kvSecretStorageSas 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
+  parent: keyVault
+  name: 'storage-sas-token'
+  properties: {
+    value: storageAccount.listAccountSAS('2023-05-01', {
+      signedServices: 'b'
+      signedResourceTypes: 'co'
+      signedPermission: 'rwl'
+      signedProtocol: 'https'
+      signedExpiry: '2027-07-01T00:00:00Z'
+    }).accountSasToken
+  }
+}
+
+resource kvSecretServiceBus 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
+  parent: keyVault
+  name: 'servicebus-sas-key'
+  properties: {
+    value: serviceBusAuthRule.listKeys().primaryKey
+  }
+}
+
+resource kvSecretApim 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
+  parent: keyVault
+  name: 'apim-subscription-key'
+  properties: {
+    value: apimMerchantSub.listSecrets().primaryKey
+  }
+}
+
+resource kvSecretAppInsights 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
+  parent: keyVault
+  name: 'appinsights-conn'
+  properties: {
+    value: appInsights.properties.ConnectionString
+  }
+}
+
+resource kvSecretSigningHmac 'Microsoft.KeyVault/vaults/secrets@2023-07-01' = {
+  parent: keyVault
+  name: 'loompulse-signing-hmac-key'
+  properties: {
+    value: uniqueString(resourceGroup().id, keyVault.id, subscription().subscriptionId, 'hmac-v1')
+  }
+}
+
+// ============================================================================
+// 4. Azure Container Apps (Autoscaling Python Trade & Compliance API)
+// ============================================================================
+resource containerAppEnv 'Microsoft.App/managedEnvironments@2024-03-01' = {
+  name: 'cae-${projectPrefix}-${environmentName}-${uniqueSuffix}'
+  location: location
+  tags: tags
+  properties: {
+    appLogsConfiguration: {
+      destination: 'log-analytics'
+      logAnalyticsConfiguration: {
+        customerId: logAnalytics.properties.customerId
+        sharedKey: logAnalytics.listKeys().primarySharedKey
+      }
+    }
+  }
+}
+
+resource containerAppIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
+  name: 'id-${projectPrefix}-api-${uniqueSuffix}'
+  location: location
+  tags: tags
+}
+
+// Grant User-Assigned Managed Identity least-privilege Key Vault Secrets User RBAC BEFORE Container App boots
+resource keyVaultSecretsUserRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(keyVault.id, containerAppIdentity.id, '4633458b-17de-408a-b874-0445c86b69e6')
+  scope: keyVault
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '4633458b-17de-408a-b874-0445c86b69e6')
+    principalId: containerAppIdentity.properties.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+resource storageBlobContributorRole 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  name: guid(storageAccount.id, containerAppIdentity.id, 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')
+  scope: storageAccount
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')
+    principalId: containerAppIdentity.properties.principalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+resource containerApp 'Microsoft.App/containerApps@2024-03-01' = {
+  name: containerAppName
+  location: location
+  tags: tags
+  identity: {
+    type: 'SystemAssigned, UserAssigned'
+    userAssignedIdentities: {
+      '${containerAppIdentity.id}': {}
+    }
+  }
+  dependsOn: [
+    keyVaultSecretsUserRole
+    storageBlobContributorRole
+  ]
+  properties: {
+    managedEnvironmentId: containerAppEnv.id
+    configuration: {
+      ingress: {
+        external: true
+        targetPort: 8088
+        transport: 'auto'
+        allowInsecure: false
+      }
+      secrets: [
+        {
+          name: 'openai-api-key'
+          keyVaultUrl: kvSecretOpenAi.properties.secretUri
+          identity: containerAppIdentity.id
+        }
+        {
+          name: 'search-api-key'
+          keyVaultUrl: kvSecretSearch.properties.secretUri
+          identity: containerAppIdentity.id
+        }
+        {
+          name: 'cosmos-master-key'
+          keyVaultUrl: kvSecretCosmos.properties.secretUri
+          identity: containerAppIdentity.id
+        }
+        {
+          name: 'storage-sas-token'
+          keyVaultUrl: kvSecretStorageSas.properties.secretUri
+          identity: containerAppIdentity.id
+        }
+        {
+          name: 'servicebus-sas-key'
+          keyVaultUrl: kvSecretServiceBus.properties.secretUri
+          identity: containerAppIdentity.id
+        }
+        {
+          name: 'apim-subscription-key'
+          keyVaultUrl: kvSecretApim.properties.secretUri
+          identity: containerAppIdentity.id
+        }
+        {
+          name: 'appinsights-conn'
+          keyVaultUrl: kvSecretAppInsights.properties.secretUri
+          identity: containerAppIdentity.id
+        }
+      ]
+    }
+    template: {
+      containers: [
+        {
+          name: 'loompulse-api'
+          image: apiContainerImage
+          resources: {
+            cpu: json('0.5')
+            memory: '1Gi'
+          }
+          env: [
+            { name: 'AZURE_LOCATION', value: location }
+            { name: 'AZURE_RESOURCE_GROUP', value: resourceGroup().name }
+            { name: 'AZURE_CLIENT_ID', value: containerAppIdentity.properties.clientId }
+            { name: 'CONTAINER_APP_NAME', value: containerAppName }
+            { name: 'CONTAINER_APP_REVISION', value: containerAppRevision }
+            { name: 'AZURE_OPENAI_ENDPOINT', value: openAiAccount.properties.endpoint }
+            { name: 'AZURE_OPENAI_DEPLOYMENT', value: openAiChatDeployment.name }
+            { name: 'AZURE_OPENAI_API_KEY', secretRef: 'openai-api-key' }
+            { name: 'AZURE_SEARCH_ENDPOINT', value: 'https://${aiSearch.name}.search.windows.net' }
+            { name: 'AZURE_SEARCH_INDEX', value: searchIndexName }
+            { name: 'AZURE_SEARCH_API_KEY', secretRef: 'search-api-key' }
+            { name: 'AZURE_COSMOS_ENDPOINT', value: cosmosAccount.properties.documentEndpoint }
+            { name: 'AZURE_COSMOS_DATABASE', value: cosmosDatabase.name }
+            { name: 'AZURE_COSMOS_CONTAINER', value: cosmosAuditsContainer.name }
+            { name: 'AZURE_COSMOS_KEY', secretRef: 'cosmos-master-key' }
+            { name: 'AZURE_SWA_HOSTNAME', value: staticWebApp.properties.defaultHostname }
+            { name: 'AZURE_STORAGE_ACCOUNT', value: storageAccount.name }
+            { name: 'AZURE_STORAGE_CONTAINER', value: dossiersContainer.name }
+            { name: 'AZURE_STORAGE_SAS_TOKEN', secretRef: 'storage-sas-token' }
+            { name: 'AZURE_SERVICEBUS_NAMESPACE', value: serviceBusNamespace.name }
+            { name: 'AZURE_SERVICEBUS_QUEUE', value: skuAuditQueue.name }
+            { name: 'AZURE_SERVICEBUS_SAS_KEY', secretRef: 'servicebus-sas-key' }
+            { name: 'AZURE_KEYVAULT_URI', value: keyVault.properties.vaultUri }
+            { name: 'AZURE_APIM_GATEWAY_URL', value: apimService.properties.gatewayUrl }
+            { name: 'AZURE_APIM_SUBSCRIPTION_KEY', secretRef: 'apim-subscription-key' }
+            { name: 'APPLICATIONINSIGHTS_CONNECTION_STRING', secretRef: 'appinsights-conn' }
+          ]
+        }
+      ]
+      scale: {
+        minReplicas: 1
+        maxReplicas: 10
+        rules: [
+          {
+            name: 'http-concurrency'
+            http: {
+              metadata: {
+                concurrentRequests: '50'
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}
+
 resource apimLoomPulseApi 'Microsoft.ApiManagement/service/apis@2023-09-01-preview' = {
   parent: apimService
   name: 'loompulse-trade-api'
@@ -424,10 +585,38 @@ resource apimLoomPulseApi 'Microsoft.ApiManagement/service/apis@2023-09-01-previ
   }
 }
 
+resource apimProductApiLink 'Microsoft.ApiManagement/service/products/apis@2023-09-01-preview' = {
+  parent: apimMerchantProduct
+  name: apimLoomPulseApi.name
+  dependsOn: [
+    apimLoomPulseApi
+  ]
+}
+
+// Link Azure Static Web Apps frontend directly to Container Apps backend & propagate VITE_API_BASE
+resource staticWebAppLinkedBackend 'Microsoft.Web/staticSites/linkedBackends@2023-12-01' = {
+  parent: staticWebApp
+  name: 'backend'
+  properties: {
+    backendResourceId: containerApp.id
+    region: location
+  }
+}
+
+resource staticWebAppAppSettings 'Microsoft.Web/staticSites/config@2023-12-01' = {
+  parent: staticWebApp
+  name: 'appsettings'
+  properties: {
+    VITE_API_BASE: 'https://${containerApp.properties.configuration.ingress.fqdn}'
+    AZURE_APIM_GATEWAY_URL: apimService.properties.gatewayUrl
+  }
+}
+
 // ============================================================================
 // Deployment Outputs
 // ============================================================================
 output apiContainerAppFqdn string = containerApp.properties.configuration.ingress.fqdn
+output staticWebAppName string = staticWebApp.name
 output staticWebAppDefaultHostname string = staticWebApp.properties.defaultHostname
 output apimGatewayUrl string = apimService.properties.gatewayUrl
 output openAiEndpoint string = openAiAccount.properties.endpoint
