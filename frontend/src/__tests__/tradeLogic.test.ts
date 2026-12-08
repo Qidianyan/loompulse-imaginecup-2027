@@ -281,5 +281,10 @@ describe('LoomPulse AI Swiss Trade Desk Unit Contracts', () => {
 
     const css = await readLocalText('../index.css');
     expect(css).toMatch(/\.ledger-table caption[\s\S]*width:\s*100%/);
+
+    const azureSrc = await readLocalText('../components/AzureCloudConsole.tsx');
+    expect(azureSrc).toContain('PREMIUM RBAC');
+    expect(azureSrc).not.toContain('PREMIUM HSM');
+    expect(azureSrc).not.toContain('HSM Dossier Signatures');
   });
 });

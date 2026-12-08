@@ -1,23 +1,22 @@
 """LoomPulse AI — Live LLM Cross-Border Tariff & Regulatory Reasoning Engine.
 
 Supports:
-  1. Direct Microsoft Azure OpenAI (/openai/deployments/{deployment}/chat/completions)
-  2. Internal CLIProxyAPI OpenAI-compatible gateway (environment variables on port 8317)
-     prioritizing live approved models (grok-4.7, deepseek-v4-pro, wb/deepseek-v4-pro,
-     gemini-4-neon-xhigh, gemini-4-carbon-high, wb/hy4flash-free, glm-5.3-flash)
-     while strictly blocking forbidden gemini-3.8-* models.
+  1. Direct Microsoft Azure AI Foundry / Azure OpenAI
+     (/openai/deployments/{deployment}/chat/completions)
+  2. Any OpenAI-compatible inference endpoint configured strictly via environment
+     variables (OPENAI_COMPAT_BASE_URL + OPENAI_COMPAT_API_KEY, e.g., Azure AI
+     Foundry Serverless API or GitHub Models).
   3. Deterministic local WCO GRI & 8-market statutory fallback engine so offline tests
      and high-throughput edge environments remain 100% resilient with zero hallucinated math.
 
-Zero hardcoded API keys — reads strictly from environment variables or chmod-600
-environment variables at runtime.
+Zero hardcoded API keys and zero local dotfile lookups — credentials are read strictly
+from process environment variables (or Azure Key Vault secret references in Container Apps).
 """
 
 from __future__ import annotations
 
 import json
 import os
-import pathlib
 import re
 import time
 import urllib.error
@@ -27,25 +26,19 @@ from typing import Any
 
 from app.compliance_engine import classify_hs_code, run_full_sku_audit
 
-FORBIDDEN_MODEL_PREFIXES: tuple[str, ...] = ("gemini-3.8",)
+FORBIDDEN_MODEL_PREFIXES: tuple[str, ...] = ("gemini-3.8", "text-davinci")
 
 DEFAULT_MODEL_CHAIN: tuple[str, ...] = (
-    "grok-4.7",
-    "deepseek-v4-pro",
-    "wb/deepseek-v4-pro",
-    "gemini-4-neon-xhigh",
-    "gemini-4-carbon-high",
-    "wb/hy4flash-free",
-    "hy4flash-free",
-    "glm-5.3-flash",
-    "minimax-m3.1-flash",
-    "mimo-v2.6-pro",
+    "gpt-4o-mini",
+    "gpt-4o",
+    "phi-4",
+    "deepseek-r1",
 )
 
 
 @dataclass(frozen=True)
 class LLMRuntimeConfig:
-    provider: str  # azure-openai | cliproxy | deterministic-local
+    provider: str  # azure-openai | openai-compatible | deterministic-local
     base_url: str
     api_key: str
     deployment: str
@@ -53,7 +46,7 @@ class LLMRuntimeConfig:
 
 
 def is_model_allowed(model_name: str) -> bool:
-    """Enforce strict model hygiene: reject gemini-3.8-* series unconditionally."""
+    """Enforce strict model hygiene: reject empty or deprecated model prefixes."""
     normalized = model_name.strip().lower()
     if not normalized:
         return False
@@ -63,27 +56,8 @@ def is_model_allowed(model_name: str) -> bool:
     return True
 
 
-def _load_dotenv_file(path: pathlib.Path) -> dict[str, str]:
-    values: dict[str, str] = {}
-    if not path.is_file():
-        return values
-    try:
-        for raw_line in path.read_text(encoding="utf-8").splitlines():
-            line = raw_line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            key, val = line.split("=", 1)
-            key = key.strip()
-            val = val.strip().strip('"').strip("'")
-            if key and val:
-                values[key] = val
-    except OSError:
-        return {}
-    return values
-
-
 def resolve_llm_config(env: dict[str, str] | None = None) -> LLMRuntimeConfig:
-    """Resolve live LLM credentials from environment or environment variables (never hardcoded)."""
+    """Resolve live LLM credentials strictly from environment variables (never hardcoded)."""
     runtime_env = dict(os.environ if env is None else env)
     if runtime_env.get("LOOMPULSE_LLM_OFFLINE") == "1":
         return LLMRuntimeConfig(
@@ -94,7 +68,7 @@ def resolve_llm_config(env: dict[str, str] | None = None) -> LLMRuntimeConfig:
             model_chain=(),
         )
 
-    # 1. Production Azure OpenAI takes precedence when Azure deployment vars are bound
+    # 1. Production Microsoft Azure AI Foundry / Azure OpenAI takes precedence
     az_endpoint = runtime_env.get("AZURE_OPENAI_ENDPOINT", "").rstrip("/")
     az_key = runtime_env.get("AZURE_OPENAI_API_KEY", "").strip()
     az_deploy = runtime_env.get("AZURE_OPENAI_DEPLOYMENT", "").strip()
@@ -107,18 +81,15 @@ def resolve_llm_config(env: dict[str, str] | None = None) -> LLMRuntimeConfig:
             model_chain=(az_deploy,),
         )
 
-    # 2. Internal CLIProxyAPI 8317 gateway via env or environment variables
-    file_env = _load_dotenv_file(pathlib.Path.home() / ".secrets" / "cliproxy.env")
+    # 2. Optional OpenAI-compatible inference gateway (e.g., Azure AI Foundry Serverless / GitHub Models)
     base_url = (
-        runtime_env.get("CLIPROXY_LOCAL_BASE_URL")
-        or runtime_env.get("CLIPROXY_BASE_URL")
-        or file_env.get("CLIPROXY_LOCAL_BASE_URL")
-        or file_env.get("CLIPROXY_BASE_URL")
+        runtime_env.get("OPENAI_COMPAT_BASE_URL")
+        or runtime_env.get("AZURE_AI_INFERENCE_ENDPOINT")
         or ""
     ).rstrip("/")
     api_key = (
-        runtime_env.get("CLIPROXY_API_KEY")
-        or file_env.get("CLIPROXY_API_KEY")
+        runtime_env.get("OPENAI_COMPAT_API_KEY")
+        or runtime_env.get("AZURE_AI_INFERENCE_KEY")
         or ""
     ).strip()
 
@@ -131,10 +102,10 @@ def resolve_llm_config(env: dict[str, str] | None = None) -> LLMRuntimeConfig:
         )
         filtered = tuple(m for m in raw_chain if is_model_allowed(m))
         return LLMRuntimeConfig(
-            provider="cliproxy",
+            provider="openai-compatible",
             base_url=base_url,
             api_key=api_key,
-            deployment=filtered[0] if filtered else "grok-4.7",
+            deployment=filtered[0] if filtered else "gpt-4o-mini",
             model_chain=filtered,
         )
 
@@ -199,10 +170,10 @@ def analyze_sku_with_llm(
     baseline_title: str = "",
     timeout_sec: float = 15.0,
 ) -> dict[str, Any]:
-    """Run real LLM cross-border HS-10 & multi-market regulatory analysis with deterministic fallback.
+    """Run live LLM cross-border HS-10 & multi-market regulatory analysis with deterministic fallback.
 
     Returns structured reasoning payload compatible with Azure OpenAI SDK & LoomPulse UI:
-      - provider: 'azure-openai-live' | 'cliproxy-live' | 'deterministic-verified-fallback'
+      - provider: 'azure-openai-live' | 'openai-compatible-live' | 'deterministic-verified-fallback'
       - model: active model ID used
       - latency_ms: elapsed call latency
       - hs_code_verified: validated 10-digit HS code
@@ -266,7 +237,7 @@ def analyze_sku_with_llm(
         except (urllib.error.URLError, KeyError, TimeoutError, json.JSONDecodeError, OSError) as exc:
             attempts.append(f"azure:{cfg.deployment}:{exc}")
 
-    elif cfg.provider == "cliproxy":
+    elif cfg.provider == "openai-compatible":
         url = f"{cfg.base_url}/chat/completions"
         headers = {
             "Content-Type": "application/json",
@@ -275,7 +246,7 @@ def analyze_sku_with_llm(
         for model in cfg.model_chain:
             if not is_model_allowed(model):
                 continue
-            payload: dict[str, Any] = {
+            payload = {
                 "model": model,
                 "temperature": 0.1,
                 "max_tokens": 320,
@@ -284,8 +255,6 @@ def analyze_sku_with_llm(
                     {"role": "user", "content": user_prompt},
                 ],
             }
-            if model.startswith("gemini-4"):
-                payload["reasoning_effort"] = "low"
             try:
                 content, usage = _call_chat_completion(url, headers, payload, timeout_sec=timeout_sec)
                 if not content:
@@ -293,8 +262,8 @@ def analyze_sku_with_llm(
                     continue
                 parsed = _extract_json_block(content) or {}
                 return {
-                    "provider": "cliproxy-live",
-                    "azure_service": "Azure AI Foundry / OpenAI-Compatible Gateway",
+                    "provider": "openai-compatible-live",
+                    "azure_service": "Azure AI Foundry / OpenAI-Compatible Inference",
                     "model": model,
                     "live_llm_used": True,
                     "latency_ms": round((time.perf_counter() - t0) * 1000.0, 1),

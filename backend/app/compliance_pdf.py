@@ -245,7 +245,7 @@ class _SwissPdfCanvas:
             footer_ops = [
                 f"q {C_BORDER[0]:.3f} {C_BORDER[1]:.3f} {C_BORDER[2]:.3f} RG 0.60 w {MARGIN_X:.2f} 38.00 m {PAGE_W - MARGIN_X:.2f} 38.00 l S Q",
                 f"BT /F1 7.5 Tf {C_MUTED[0]:.3f} {C_MUTED[1]:.3f} {C_MUTED[2]:.3f} rg 1 0 0 1 {MARGIN_X:.2f} 26.00 Tm "
-                f"({_pdf_escape('LoomPulse AI | Shanghai Elidot Technology Co., Ltd. (ELIDOT) | Microsoft Imagine Cup 2027')}) Tj ET",
+                f"({_pdf_escape('LoomPulse AI | ELIDOT (Singapore) | Microsoft Imagine Cup 2027')}) Tj ET",
                 f"BT /F3 7.5 Tf {C_INK[0]:.3f} {C_INK[1]:.3f} {C_INK[2]:.3f} rg 1 0 0 1 {PAGE_W - MARGIN_X - 66:.2f} 26.00 Tm "
                 f"({_pdf_escape(f'Page {idx} of {total_pages}')}) Tj ET",
             ]
@@ -290,7 +290,7 @@ class _SwissPdfCanvas:
         info_num = len(objects) + 1
         info_dict = (
             f"<< /Title ({_pdf_escape(self.doc_title)}) "
-            f"/Author (LoomPulse AI - Shanghai Elidot Technology Co., Ltd.) "
+            f"/Author (LoomPulse AI - ELIDOT Singapore) "
             f"/Subject (Enterprise Customs Compliance & Tariff Optimization Dossier) "
             f"/Creator (LoomPulse AI Pure-Python PDF Engine v5.1) >>"
         ).encode("ascii")
@@ -333,7 +333,7 @@ def _draw_cover_masthead(
     y_bot = PAGE_H - 40.0 - band_h
     pdf.draw_rect(MARGIN_X, y_bot, CONTENT_W, band_h, fill=C_INK, stroke=None)
     pdf.draw_rect(MARGIN_X, y_bot, 5.0, band_h, fill=C_SAGE, stroke=None)
-    pdf.draw_text(MARGIN_X + 16, y_bot + 36, "LOOMPULSE AI  |  SHANGHAI ELIDOT TECHNOLOGY CO., LTD.", font="F2", size=9.0, color=C_WHITE)
+    pdf.draw_text(MARGIN_X + 16, y_bot + 36, "LOOMPULSE AI  |  ELIDOT (SINGAPORE)", font="F2", size=9.0, color=C_WHITE)
     pdf.draw_text(MARGIN_X + 16, y_bot + 16, doc_type_badge, font="F3", size=8.0, color=(0.78, 0.90, 0.84))
     pdf.draw_text(PAGE_W - MARGIN_X - 140, y_bot + 36, "MICROSOFT IMAGINE CUP 2027", font="F2", size=8.0, color=C_WHITE)
     pdf.draw_text(PAGE_W - MARGIN_X - 140, y_bot + 16, "10-SERVICE AZURE ARCHITECTURE", font="F3", size=7.5, color=(0.82, 0.82, 0.82))
@@ -378,7 +378,7 @@ def _draw_attestation_block(pdf: _SwissPdfCanvas, sha256_hex: str, generated_utc
         pdf.draw_text(MARGIN_X + 14, ty, ln, font="F1", size=8.0, color=C_SEC)
         ty -= 11.0
     pdf.draw_text(MARGIN_X + 14, y_bot + 22, f"Verified SHA-256: {sha256_hex}", font="F3", size=7.2, color=C_INK)
-    pdf.draw_text(MARGIN_X + 14, y_bot + 10, f"Issued UTC: {generated_utc}   |   Issuer: Shanghai Elidot Technology Co., Ltd. (ELIDOT)", font="F1", size=7.5, color=C_MUTED)
+    pdf.draw_text(MARGIN_X + 14, y_bot + 10, f"Issued UTC: {generated_utc}   |   Issuer: ELIDOT (Singapore · UTC+8)", font="F1", size=7.5, color=C_MUTED)
     pdf.y = y_bot - 12.0
 
 

@@ -225,11 +225,11 @@ def test_azure_10_services_catalog_and_dossier_markdown(tmp_path: pathlib.Path) 
 
 
 def test_llm_engine_model_hygiene_and_deterministic_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Enforce strict blocklist against gemini-3.8-* series
+    # Enforce strict blocklist against deprecated model prefixes
     assert not is_model_allowed("gemini-3.8-pro")
-    assert not is_model_allowed("gemini-3.8-flash")
-    assert is_model_allowed("grok-4.7")
-    assert is_model_allowed("deepseek-v4-pro")
+    assert not is_model_allowed("text-davinci-003")
+    assert is_model_allowed("gpt-4o-mini")
+    assert is_model_allowed("phi-4")
     assert all(is_model_allowed(m) for m in DEFAULT_MODEL_CHAIN)
 
     # Verify Azure OpenAI env priority resolution without leaking secrets
@@ -243,16 +243,16 @@ def test_llm_engine_model_hygiene_and_deterministic_fallback(monkeypatch: pytest
     assert az_cfg.provider == "azure-openai"
     assert az_cfg.deployment == "gpt-4o-mini"
 
-    # Verify CLIProxyAPI priority resolution filters out any forbidden model names
-    cp_cfg = resolve_llm_config(
+    # Verify OpenAI-compatible gateway resolution filters out any blocked model prefixes
+    compat_cfg = resolve_llm_config(
         {
-            "CLIPROXY_BASE_URL": "https://models.inference.ai.azure.com/v1",
-            "CLIPROXY_API_KEY": "test-cliproxy-runtime-key",
-            "LOOMPULSE_LLM_MODELS": "grok-4.7,gemini-3.8-pro,deepseek-v4-pro",
+            "OPENAI_COMPAT_BASE_URL": "https://models.inference.ai.azure.com/v1",
+            "OPENAI_COMPAT_API_KEY": "test-compat-runtime-key",
+            "LOOMPULSE_LLM_MODELS": "gpt-4o-mini,gemini-3.8-pro,phi-4",
         }
     )
-    assert cp_cfg.provider == "cliproxy"
-    assert cp_cfg.model_chain == ("grok-4.7", "deepseek-v4-pro")
+    assert compat_cfg.provider == "openai-compatible"
+    assert compat_cfg.model_chain == ("gpt-4o-mini", "phi-4")
 
     # Verify offline deterministic fallback returns complete, auditable trade analysis
     monkeypatch.setenv("LOOMPULSE_LLM_OFFLINE", "1")
@@ -453,9 +453,19 @@ def test_bicep_iac_10_services_and_secret_hygiene() -> None:
     assert "COPY app/ /app/app/" in dockerfile_text
     assert "COPY llm_engine.py /app/llm_engine.py" in dockerfile_text
 
+    # Verify azure.yaml (Azure Developer CLI) binds api + web to infra/main.bicep
+    azd_yaml = (project_root / "azure.yaml").read_text(encoding="utf-8")
+    assert "provider: bicep" in azd_yaml
+    assert "host: containerapp" in azd_yaml
+    assert "host: staticwebapp" in azd_yaml
+    assert "'azd-service-name': 'api'" in bicep_text
+    assert "'azd-service-name': 'web'" in bicep_text
+    assert "Singapore (UTC+8)" in bicep_text
+
     params_data = json.loads(params_path.read_text(encoding="utf-8"))
     assert params_data["parameters"]["location"]["value"] == "eastus2"
     assert params_data["parameters"]["projectPrefix"]["value"] == "loompulse"
+    assert "Singapore" in params_data["parameters"]["publisherName"]["value"]
 
     deploy_text = deploy_sh.read_text(encoding="utf-8")
     assert "--seed-search" in deploy_text
@@ -463,13 +473,22 @@ def test_bicep_iac_10_services_and_secret_hygiene() -> None:
     proc = subprocess.run(["bash", "-n", str(deploy_sh)], check=False, capture_output=True, text=True)
     assert proc.returncode == 0, f"deploy_azure_10_services.sh syntax error: {proc.stderr}"
 
-    # Verify zero hardcoded live secret patterns across repo source & infra
+    # Verify zero hardcoded live secret patterns, private paths, or CGNAT IPs across repo source & infra
     secret_pat = re.compile(r"(AIza[0-9A-Za-z\-_]{35}|sk-[A-Za-z0-9]{24,}|ghp_[A-Za-z0-9]{30,})")
-    for path in list((project_root / "infra").rglob("*")) + list((project_root / "backend").rglob("*.py")):
-        if not path.is_file():
+    cgnat_pat = re.compile(r"\b100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}\b")
+    private_pat = re.compile(r"(?:/Us" + r"ers/[A-Za-z0-9_.-]+|/Volumes/" + r"Extra|~/\." + r"secrets/)")
+    for path in (
+        list((project_root / "infra").rglob("*"))
+        + list((project_root / "backend").rglob("*.py"))
+        + list((project_root / "scripts").rglob("*.py"))
+    ):
+        if not path.is_file() or "__pycache__" in path.parts:
             continue
         content = path.read_text(encoding="utf-8", errors="ignore")
         assert not secret_pat.search(content), f"Potential hardcoded secret detected in {path}"
+        assert not cgnat_pat.search(content), f"Private Tailscale CGNAT IP detected in {path}"
+        if path.name != "test_loompulse_backend.py":
+            assert not private_pat.search(content), f"Private local path detected in {path}"
 
 
 def test_4agent_csv_fast_fashion_bom_and_savings_conservation() -> None:

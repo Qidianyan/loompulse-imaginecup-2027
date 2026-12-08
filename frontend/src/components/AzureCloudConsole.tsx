@@ -185,10 +185,10 @@ export function AzureCloudConsole({ status, onRefresh, refreshing }: AzureCloudC
             {/* Governance Plane */}
             <rect x="20" y="302" width="525" height="66" rx="8" fill="#FFFFFF" stroke="#111111" strokeWidth="1.3" strokeDasharray="5 3" />
             <text x="38" y="325" fill="#111111" fontSize="10.5" fontWeight="700" fontFamily="JetBrains Mono, monospace">
-              08 ZERO-TRUST SECURITY: AZURE KEY VAULT (PREMIUM HSM, $3.20/MO)
+              08 ZERO-TRUST SECURITY: AZURE KEY VAULT (PREMIUM RBAC, $3.20/MO)
             </text>
             <text x="38" y="348" fill="#4A4A4A" fontSize="11.5">
-              Managed Identity RBAC, Automated Secret Rotation, HSM Dossier Signatures
+              Managed Identity RBAC, Secret Rotation, Key Vault HMAC Dossier Attestation
             </text>
 
             <rect x="575" y="302" width="525" height="66" rx="8" fill="#FFFFFF" stroke="#0F7B4F" strokeWidth="1.3" strokeDasharray="5 3" />

@@ -153,9 +153,9 @@ AZURE_SERVICES_CATALOG: tuple[AzureServiceDescriptor, ...] = (
         service_key="azure_key_vault",
         azure_service="Azure Key Vault",
         bicep_resource_type="Microsoft.KeyVault/vaults",
-        role_in_loompulse="Zero-trust RBAC vault for runtime credentials & HMAC/HSM dossier attestation when live",
+        role_in_loompulse="Zero-trust RBAC vault for runtime credentials & Key Vault secret-backed HMAC dossier attestation",
         env_vars=("AZURE_KEYVAULT_URI",),
-        planned_sku="Premium (HSM-backed key operations & automated rotation)",
+        planned_sku="Premium (Managed Identity RBAC & Key Vault secret-backed HMAC attestation)",
         projected_monthly_usd=3.20,
     ),
     AzureServiceDescriptor(
@@ -287,13 +287,16 @@ class AzureServiceHub:
                     "provider": "azure-keyvault-live",
                     "mode": "azure-live",
                     "vault_uri": vault_uri,
-                    "hsm_backed": True,
+                    "keyvault_backed": True,
+                    "hsm_backed": False,
+                    "attestation_method": "HMAC-SHA256 (Key Vault RBAC secret)",
                     "signature_hex": sig,
                 }
             return {
                 "provider": "azure-keyvault-configured-fallback",
                 "mode": HONEST_LOCAL_MODE,
                 "vault_uri": vault_uri,
+                "keyvault_backed": False,
                 "hsm_backed": False,
                 "signature_hex": sha256_hex,
                 "note": "Azure Key Vault URI configured, local deterministic SHA-256 fallback used because Managed Identity/secret was unreachable.",
@@ -302,6 +305,7 @@ class AzureServiceHub:
             "provider": "local-deterministic-sha256",
             "mode": HONEST_LOCAL_MODE,
             "vault_uri": "",
+            "keyvault_backed": False,
             "hsm_backed": False,
             "signature_hex": sha256_hex,
         }

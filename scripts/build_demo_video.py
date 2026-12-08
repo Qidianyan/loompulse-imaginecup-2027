@@ -36,7 +36,7 @@ BACKEND_ROOT = CODE_ROOT / "backend"
 FRONTEND_DIST = CODE_ROOT / "frontend" / "dist"
 MATERIALS_DIR = PROJECT_ROOT / "materials"
 STUDIO_AUDIO_DIR = pathlib.Path(
-    os.environ.get("LOOMPULSE_STUDIO_AUDIO_DIR", "./materials/studio_audio")
+    os.environ.get("LOOMPULSE_STUDIO_AUDIO_DIR", str(MATERIALS_DIR / "studio_audio"))
 )
 DECK_HTML = MATERIALS_DIR / "LoomPulse_ImagineCup2027_PitchDeck.html"
 OUTPUT_MP4 = MATERIALS_DIR / "LoomPulse_ImagineCup2027_Demo_1080p.mp4"

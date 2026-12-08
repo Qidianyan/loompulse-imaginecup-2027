@@ -21,7 +21,7 @@ Every single service in `infra/main.bicep` performs a genuine, load-bearing arch
 | 5 | **Azure Static Web Apps** | `Microsoft.Web/staticSites` | Standard | Global edge CDN hosting React + TypeScript Trade Ledger dashboard & SSO | Fixed Standard tier SLA ($9.00/month) | **$9.00** |
 | 6 | **Azure Blob Storage** | `Microsoft.Storage/storageAccounts` | Standard_GRS Hot Tier | WORM compliance vault for Customs Dossiers (MD/JSON/PDF), lab test certs, BOMs | Geo-redundant archive storage + read/write API transactions & lifecycle policy | **$4.60** |
 | 7 | **Azure Service Bus** | `Microsoft.ServiceBus/namespaces` | Standard Tier | Async queue (`sku-audit-queue`) for multi-thousand-SKU CSV batch audits & tariff alerts | Fixed Standard base meter (~$10/mo) + message operations | **$10.50** |
-| 8 | **Azure Key Vault** | `Microsoft.KeyVault/vaults` | Premium (HSM-backed) | Zero-trust RBAC vault for OpenAI/Cosmos/APIM secrets & HSM dossier signing keys | 1 HSM-protected signing key ($1/mo) + secret rotation & signing ops | **$3.20** |
+| 8 | **Azure Key Vault** | `Microsoft.KeyVault/vaults` | Premium (Managed Identity RBAC) | Zero-trust RBAC vault for OpenAI/Cosmos/APIM secrets & HMAC dossier attestation | Key Vault Premium secret operations, automated rotation & Managed Identity reads | **$3.20** |
 | 9 | **Azure API Management** | `Microsoft.ApiManagement/service` | Basic v2 (1 unit) | Enterprise merchant API gateway, per-tier rate limits, Shopify/NetSuite webhooks | Fixed Basic v2 gateway unit + merchant API calls | **$150.00** |
 | 10 | **Azure Monitor / App Insights** | `Microsoft.Insights/components` + Log Analytics | Pay-As-You-Go Ingestion (30d) | OpenTelemetry request tracing, p95 latency SLOs, token-cost dashboards & alerts | Continuous Container Apps logs + custom OpenTelemetry audit spans (~2.5 GB/mo) | **$6.40** |
 | | **TOTAL** | **10 Unique Azure Services** | **Production Enterprise Stack** | **100% Real Load-Bearing Architecture** | **Every Service Organically >= $3.20/mo (>3x Gate)** | **$306.20/mo** |
@@ -30,7 +30,7 @@ Every single service in `infra/main.bicep` performs a genuine, load-bearing arch
 
 ## 3. Credit Runway & Verification Protocol
 1. **Before Feb 15, 2027 (2+ Weeks Buffer Before Deadline)**:
-   - Execute `export AZURE_SUBSCRIPTION_ID=<id> && ./infra/deploy_azure_10_services.sh`.
+   - Execute `export AZURE_SUBSCRIPTION_ID=<id> && ./infra/deploy_azure_10_services.sh` (or `azd up` via `azure.yaml`).
    - Seed the Azure AI Search index and execute 200+ real cross-border SKU audits and customs dossier archives via the live APIM gateway.
 2. **Feb 22, 2027 (6 Days Before Deadline — Cost Gate Audit)**:
    - Open **Azure Portal -> Cost Management + Billing -> Cost analysis -> Group by: Service name**.

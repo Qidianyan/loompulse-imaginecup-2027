@@ -1,6 +1,6 @@
 // ============================================================================
 // LoomPulse AI — Production 10-Service Microsoft Azure Bicep Infrastructure
-// Microsoft for Startups Imagine Cup 2027 (Shanghai Elidot Technology Co., Ltd.)
+// Microsoft for Startups Imagine Cup 2027 (ELIDOT · Singapore)
 //
 // Provisions all 10 unique Azure services designed to satisfy the Imagine Cup
 // 2027 >= $1.00 USD / service active-workload requirement using Microsoft for
@@ -42,7 +42,7 @@ param containerAppRevision string = 'v6-prod-r1'
 param publisherEmail string = 'support@elidot.com'
 
 @description('Publisher organization name for Azure API Management')
-param publisherName string = 'Shanghai Elidot Technology Co., Ltd. (ELIDOT)'
+param publisherName string = 'ELIDOT (Singapore)'
 
 var uniqueSuffix = take(uniqueString(resourceGroup().id, projectPrefix, environmentName), 6)
 var containerAppName = 'ca-${projectPrefix}-api-${environmentName}'
@@ -50,7 +50,8 @@ var searchIndexName = 'loompulse-tariff-rules'
 var tags = {
   application: 'LoomPulse AI'
   competition: 'ImagineCup2027'
-  company: 'Shanghai Elidot Technology Co., Ltd.'
+  company: 'ELIDOT'
+  origin: 'Singapore (UTC+8)'
   environment: environmentName
   managedBy: 'bicep'
 }
@@ -283,7 +284,9 @@ resource skuAuditQueue 'Microsoft.ServiceBus/namespaces/queues@2022-10-01-previe
 resource staticWebApp 'Microsoft.Web/staticSites@2023-12-01' = {
   name: 'swa-${projectPrefix}-${environmentName}-${uniqueSuffix}'
   location: location
-  tags: tags
+  tags: union(tags, {
+    'azd-service-name': 'web'
+  })
   sku: {
     name: 'Standard'
     tier: 'Standard'
@@ -456,7 +459,9 @@ resource storageBlobContributorRole 'Microsoft.Authorization/roleAssignments@202
 resource containerApp 'Microsoft.App/containerApps@2024-03-01' = {
   name: containerAppName
   location: location
-  tags: tags
+  tags: union(tags, {
+    'azd-service-name': 'api'
+  })
   identity: {
     type: 'SystemAssigned, UserAssigned'
     userAssignedIdentities: {

@@ -1,10 +1,10 @@
 # LoomPulse AI — Autonomous Cross-Border Supply-Chain, Tariff & Compliance Copilot
 
-**Built by Shanghai Elidot Technology Co., Ltd. (奇点砚 ELIDOT) for Microsoft for Startups Imagine Cup 2027 (Retail Track).**
+**Built by ELIDOT (Singapore · UTC+8) for Microsoft for Startups Imagine Cup 2027 (Retail Track).**
 
 LoomPulse AI models pre-shipment cross-border gross-margin exposure caused by HS-10 misclassification, US Section 301 & EU CBAM tariff shocks, anti-dumping traps, USMCA/EVFTA Regional Value Content (RVC) origin rules, and fragmented multi-market product safety rules across **8 global trade corridors** (`US`, `EU-DE`, `UK`, `JP`, `SA`, `AE`, `AU`, `MX`).
 
-> **Runtime Mode Honesty**: Local sessions without bound Azure credentials execute in **`Local Deterministic Mode (Azure-Ready)`** on Python + SQLite (with optional live CLIProxy/OpenAI LLM reasoning when `use_llm=true`). Live Azure deployments bind all 10 Azure services via `infra/main.bicep` + `infra/deploy_azure_10_services.sh`.
+> **Runtime Mode Honesty**: Local sessions without bound Azure credentials execute in **`Local Deterministic Mode (Azure-Ready)`** on Python + SQLite (with optional live Azure AI Foundry / Azure OpenAI or OpenAI-compatible reasoning when `use_llm=true`). Live Azure deployments bind all 10 Azure services via `azure.yaml` (`azd`) + `infra/main.bicep` + `infra/deploy_azure_10_services.sh`.
 
 ## Core Capabilities
 1. **4-Agent Autonomous BOM & Commercial Invoice Pipeline (`POST /api/agents/ingest-bom`)**: Drag-and-drop CSV (Excel UTF-8 BOM safe), JSON, or raw commercial invoice text (up to 100 SKUs) orchestrated across 4 auditable stages (Structured BOM Parser → WCO GRI 1–6 HS Classifier with optional `use_llm=true` 15 s reasoning & Azure AI Search → 8-Country FTA & RVC Optimizer → AD/CVD + IATA UN3480 + WTO Art. 17 Compliance Verifier with SHA-256 sealing).
@@ -15,7 +15,8 @@ LoomPulse AI models pre-shipment cross-border gross-margin exposure caused by HS
 ## Repository Structure
 - `backend/` — Python 3 REST API (`app/server.py`), strict input validators (`app/validation.py`), 4-Agent BOM pipeline (`app/multi_agent_pipeline.py`), 50-SKU tariff stress tester (`app/tariff_stress_tester.py`), pure-Python multi-page PDF compiler (`app/compliance_pdf.py`), LLM reasoning engine (`llm_engine.py`, 15 s timeout), 46-entry HS-10 knowledge base (`app/hs_knowledge.py`), 8-market & RVC engine (`app/tariff_engine.py`), compliance auditor (`app/compliance_engine.py`), 10-service Azure adapters (`app/azure_adapters.py`), SQLite ledger (`app/database.py`), `Dockerfile` (installing `requirements.txt`), and `pytest -W error` suite (`tests/test_loompulse_backend.py`).
 - `frontend/` — Swiss pure-white minimal React 19 + TypeScript + Vite 5-tab application (`TariffSimulator`, `AgentPipelineStudio`, `TariffShockStudio`, `ComplianceAuditor`, `AzureCloudConsole`) with Vitest unit contracts and 390px mobile zero-overflow responsive tables.
-- `infra/` — Deployable 10-service Azure Bicep IaC (`main.bicep` with Key Vault secrets, Managed Identity RBAC, all 10 service env vars, and SWA `linkedBackends`, `parameters.prod.json`, `deploy_azure_10_services.sh`, `azure_10_services_cost_plan.md`).
+- `azure.yaml` — Azure Developer CLI (`azd`) manifest binding `api` (Azure Container Apps) and `web` (Azure Static Web Apps) directly to `infra/main.bicep`.
+- `infra/` — Deployable 10-service Azure Bicep IaC (`main.bicep` with Key Vault secrets, Managed Identity RBAC, all 10 service env vars, `azd-service-name` tags, and SWA `linkedBackends`, `parameters.prod.json`, `deploy_azure_10_services.sh`, `azure_10_services_cost_plan.md`).
 - `scripts/` — Playwright Chromium E2E & 12-page Pitch Deck PDF exporter (`verify_e2e_and_pdf.py`) and 135–165s live-recorded 1080p ZONOS3-Mini studio demo video builder (`build_demo_video.py`).
 
 ## Local Quickstart & Verification
@@ -32,7 +33,12 @@ cd backend && python3 -m app.server
 
 ## Production Azure Cloud Deployment (10 Unique Services)
 ```bash
+# Option A: One-command deployment, AI Search seeding, SWA deploy & health verification
 export AZURE_SUBSCRIPTION_ID="<your-microsoft-for-startups-subscription-id>"
 chmod +x infra/deploy_azure_10_services.sh
 ./infra/deploy_azure_10_services.sh
+
+# Option B: Azure Developer CLI (azd)
+azd auth login
+azd up
 ```

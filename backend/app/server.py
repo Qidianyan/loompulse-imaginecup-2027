@@ -81,7 +81,7 @@ def build_openapi_spec() -> dict[str, Any]:
             "/api/v1/hs-catalog": {"get": {"summary": "Search 46-entry HS-10 tariff & regulatory knowledge base (with Azure AI Search when live)"}},
             "/api/v1/skus": {"get": {"summary": "List persisted SKUs and latest audit snapshots"}},
             "/api/v1/skus/audit": {"post": {"summary": "Run full HS classification, 8-market economics, live LLM reasoning & compliance audit"}},
-            "/api/v1/llm/analyze": {"post": {"summary": "Run live LLM cross-border HS-10 & statutory gap reasoning (Azure OpenAI / CLIProxy + deterministic guard)"}},
+            "/api/v1/llm/analyze": {"post": {"summary": "Run live LLM cross-border HS-10 & statutory gap reasoning (Azure AI Foundry / Azure OpenAI + deterministic WCO GRI guard)"}},
             "/api/v1/simulate": {"post": {"summary": "Run instant 8-market landed-cost & USMCA/EVFTA RVC sensitivity simulation"}},
             "/api/v1/batch/csv": {"post": {"summary": "Batch ingest & audit multi-SKU CSV catalog"}},
             "/api/v1/audits": {"get": {"summary": "List recent persisted compliance audits"}},
