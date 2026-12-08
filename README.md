@@ -38,7 +38,9 @@ export AZURE_SUBSCRIPTION_ID="<your-microsoft-for-startups-subscription-id>"
 chmod +x infra/deploy_azure_10_services.sh
 ./infra/deploy_azure_10_services.sh
 
-# Option B: Azure Developer CLI (azd)
+# Option B: Azure Developer CLI (azd) — main.bicep uses resourceGroup targetScope
 azd auth login
+azd env new loompulse-prod
+azd env set AZURE_RESOURCE_GROUP rg-loompulse-prod-eus2
 azd up
 ```

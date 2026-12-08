@@ -238,14 +238,14 @@ export function AzureCloudConsole({ status, onRefresh, refreshing }: AzureCloudC
                       {String(svc.index).padStart(2, '0')}
                     </span>
                     {svc.azure_service}
-                    <div style={{ fontSize: 12, fontWeight: 400, color: 'var(--ink-secondary)', whiteSpace: 'normal', maxWidth: 320 }}>
+                    <div style={{ fontSize: 12, fontWeight: 400, color: 'var(--ink-secondary)', whiteSpace: 'normal', maxWidth: 250 }}>
                       {svc.role}
                     </div>
                   </th>
-                  <td data-label="Bicep Resource" className="mono" style={{ textAlign: 'left' }}>
+                  <td data-label="Bicep Resource" className="mono" style={{ textAlign: 'left', whiteSpace: 'normal', wordBreak: 'break-word', maxWidth: 230 }}>
                     {svc.bicep_resource_type}
                   </td>
-                  <td data-label="SKU" style={{ textAlign: 'left' }}>
+                  <td data-label="SKU" style={{ textAlign: 'left', whiteSpace: 'normal', maxWidth: 220 }}>
                     {svc.planned_sku}
                   </td>
                   <td data-label="Monthly Burn" className="mono" style={{ fontWeight: 700 }}>

@@ -467,6 +467,10 @@ def test_bicep_iac_10_services_and_secret_hygiene() -> None:
     assert params_data["parameters"]["projectPrefix"]["value"] == "loompulse"
     assert "Singapore" in params_data["parameters"]["publisherName"]["value"]
 
+    license_text = (project_root / "LICENSE").read_text(encoding="utf-8")
+    assert "ELIDOT (Singapore)" in license_text
+    assert "Shanghai Elidot" not in license_text
+
     deploy_text = deploy_sh.read_text(encoding="utf-8")
     assert "--seed-search" in deploy_text
     assert "staticwebapp" in deploy_text
